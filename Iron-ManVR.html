@@ -184,12 +184,12 @@
         </div>
         <div class="text-right">
           <div class="text-[10px] font-hud text-amber-300 tracking-widest">QUEST 3S</div>
-          <div id="menuArmorBadge" class="text-[10px] text-cyan-200/80">XBOT.GLB</div>
+          <div id="menuArmorBadge" class="text-[10px] text-cyan-200/80">MARK-X</div>
         </div>
       </div>
 
       <p class="text-xs sm:text-[13px] text-sky-100/80 leading-relaxed">
-        Dışarıdan çekilen <b class="text-amber-300">3D Zırh Modeli (Xbot.glb)</b>, sadece bilek mafsalından dönen Touch Plus eldivenleri, göğüste <b class="text-cyan-300">Arc Reactor</b>, gerçek profilli Manhattan araçları ve <b class="text-cyan-300">J.A.R.V.I.S.</b> vizörüyle açık dünya uçuş.
+        Repona ekleyeceğin gerçek <b class="text-amber-300">ironman.glb</b> modelini orijinal dokularıyla otomatik yükler (henüz eklenmemişse yerleşik <b class="text-amber-300">Mark-X</b> zırhı açılır). Bilek mafsalından dönen eldivenler, gerçek profilli Manhattan araçları ve <b class="text-cyan-300">J.A.R.V.I.S.</b> vizörüyle açık dünya uçuş.
       </p>
 
       <!-- Time of Day Selector -->
@@ -300,10 +300,11 @@
      * 1. GLOBAL CONFIGURATION & ASSET URLS
      * ===================================================================== */
     const ASSET_CONFIG = {
-      // External humanoid 3D model URLs (tried in order; automatic PBR Iron Man re-skin!)
+      // Drop your own downloaded real Iron Man .glb into your repo root or assets/models/
+      // (We no longer auto-load the generic Xbot robot mannequin!)
       characterUrls: [
-        'https://cdn.jsdelivr.net/gh/mrdoob/three.js@master/examples/models/gltf/Xbot.glb',
-        'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb'
+        './ironman.glb',
+        './assets/models/ironman.glb'
       ],
       // Optional local GitHub Pages override folder if user places their own files there
       localMusicUrl: null
@@ -408,6 +409,7 @@
       pos: new THREE.Vector3(0, 118, -110),
       vel: new THREE.Vector3(0, 0, 0),
       yaw: 0,                // Horizontal look yaw (0 looks toward -Z Hero Tower)
+      bodyYaw: 0,            // Smooth gimbal-free body facing yaw (prevents VR torso flip!)
       pitch: -0.06,
       bank: 0,
       speed: 0,
@@ -461,7 +463,7 @@
     });
 
     /* =====================================================================
-     * 3. RENDERER, SCENE, CAMERA & RIG SETUP
+     * 3. RENDERER, SCENE, CAMERA, PLAYER RIG & CONTEXT-LOSS GUARD
      * ===================================================================== */
     const canvas = document.getElementById('renderCanvas');
     const renderer = new THREE.WebGLRenderer({
@@ -470,112 +472,62 @@
       powerPreference: 'high-performance',
       alpha: false
     });
+    renderer.xr.enabled = true;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY_PRESETS[state.qualityKey].dpr));
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
-    // STRICT ZERO SHADOW MAPS — major FPS & stability win on Quest 3S!
+    renderer.toneMappingExposure = 1.08;
+    // Zero dynamic shadow maps across all profiles for crash-free Quest 3S FPS
     renderer.shadowMap.enabled = false;
-    renderer.xr.enabled = true;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY_PRESETS.quest.dpr));
-    renderer.setSize(window.innerWidth, window.innerHeight, false);
+
+    const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy() || 1);
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
-      showToast('WebGL bağlantısı yeniden kuruluyor...', 3500);
+      showToast('WebGL bağlamı yeniden başlatılıyor...', 3000);
     }, false);
     canvas.addEventListener('webglcontextrestored', () => {
-      showToast('Grafik motoru geri yüklendi!', 2000);
+      applyTimeOfDay(state.timeKey);
+      showToast('Grafik motoru geri yüklendi ✓', 2200);
     }, false);
 
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(TIME_PRESETS.day.fogColor, TIME_PRESETS.day.fogDensity);
 
-    const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.08, 7200);
-
-    // Player rig moves through the world; headset/camera sits inside rig
+    const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.08, 3200);
     const playerRig = new THREE.Group();
-    playerRig.position.copy(state.pos);
     playerRig.add(camera);
     scene.add(playerRig);
 
-    // Lighting — Crisp Hemisphere + Directional Sun + Subtle Armor Fill
-    const hemiLight = new THREE.HemisphereLight(0xc8e8ff, 0x555961, 0.85);
+    const hemiLight = new THREE.HemisphereLight(TIME_PRESETS.day.hemiSky, TIME_PRESETS.day.hemiGround, TIME_PRESETS.day.hemiInt);
     scene.add(hemiLight);
-
-    const sunLight = new THREE.DirectionalLight(0xfff8ea, 1.65);
-    sunLight.position.set(450, 780, -430);
+    const sunLight = new THREE.DirectionalLight(TIME_PRESETS.day.sunColor, TIME_PRESETS.day.sunInt);
+    sunLight.position.copy(TIME_PRESETS.day.sunDir).multiplyScalar(950);
     scene.add(sunLight);
 
-    const armorRimLight = new THREE.DirectionalLight(0x6ad8ff, 0.45);
-    armorRimLight.position.set(-220, 180, 260);
-    scene.add(armorRimLight);
-
-    // Dynamic PMREM Environment Reflections (updates cleanly per time-of-day)
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    pmremGenerator.compileEquirectangularShader();
-    let currentEnvRT = null;
-
-    function updateEnvironmentMap(preset) {
-      try {
-        const envCanvas = document.createElement('canvas');
-        envCanvas.width = 256; envCanvas.height = 128;
-        const ctx = envCanvas.getContext('2d');
-        const grad = ctx.createLinearGradient(0, 0, 0, 128);
-        const cz = new THREE.Color(preset.zenith);
-        const cm = new THREE.Color(preset.midSky);
-        const ch = new THREE.Color(preset.horizon);
-        grad.addColorStop(0.0, '#' + cz.getHexString());
-        grad.addColorStop(0.38, '#' + cm.getHexString());
-        grad.addColorStop(0.52, '#' + ch.getHexString());
-        grad.addColorStop(0.62, '#' + new THREE.Color(preset.waterShallow).multiplyScalar(0.5).getHexString());
-        grad.addColorStop(1.0, '#101622');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, 256, 128);
-
-        // Bright sun hotspot for crisp chrome & crimson armor highlights
-        const sunX = (Math.atan2(preset.sunDir.x, preset.sunDir.z) / (Math.PI * 2) + 0.5) * 256;
-        const sunY = (0.5 - Math.asin(preset.sunDir.y) / Math.PI) * 128;
-        const rg = ctx.createRadialGradient(sunX, sunY, 1, sunX, sunY, 26);
-        rg.addColorStop(0, '#ffffff');
-        rg.addColorStop(0.25, '#' + new THREE.Color(preset.sunColor).getHexString());
-        rg.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = rg;
-        ctx.fillRect(0, 0, 256, 128);
-
-        const tex = new THREE.CanvasTexture(envCanvas);
-        tex.mapping = THREE.EquirectangularReflectionMapping;
-        tex.encoding = THREE.sRGBEncoding;
-        const nextRT = pmremGenerator.fromEquirectangular(tex);
-        if (currentEnvRT) currentEnvRT.dispose();
-        currentEnvRT = nextRT;
-        scene.environment = nextRT.texture;
-        tex.dispose();
-      } catch (err) {
-        console.warn('EnvMap fallback:', err);
-      }
-    }
-
     /* =====================================================================
-     * 4. WARM CINEMATIC WEB AUDIO ENGINE (No Harsh Sawtooths!)
+     * 4. SAFE, WARM CINEMATIC WEB AUDIO ENGINE (NO SAWTOOTH / NO WHITE NOISE)
      * ===================================================================== */
     const AudioEngine = {
       ctx: null,
       masterGain: null,
-      lowpass: null,
-      compressor: null,
-      thrusterGain: null,
-      thrusterOsc1: null,
-      thrusterOsc2: null,
-      thrusterFilter: null,
+      sfxGain: null,
+      filter: null,
+      comp: null,
+      humOsc1: null,
+      humOsc2: null,
+      humGain: null,
       windGain: null,
       windFilter: null,
       musicEl: null,
-      musicGain: null,
-      ready: false,
+      initialized: false,
 
       init() {
-        if (this.ready) {
-          if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+        if (this.initialized) {
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
           return;
         }
         try {
@@ -583,372 +535,285 @@
           if (!AC) return;
           this.ctx = new AC();
 
-          // Safe warm mastering chain: masterGain -> lowpass(1850Hz) -> DynamicsCompressor -> destination
+          // Warm safety chain: masterGain -> lowpass (1850 Hz) -> DynamicsCompressor -> speakers
           this.masterGain = this.ctx.createGain();
-          this.masterGain.gain.value = state.muted ? 0 : 0.24 * state.sfxVol;
+          this.sfxGain = this.ctx.createGain();
+          this.filter = this.ctx.createBiquadFilter();
+          this.filter.type = 'lowpass';
+          this.filter.frequency.value = 1850;
+          this.filter.Q.value = 0.7;
 
-          this.lowpass = this.ctx.createBiquadFilter();
-          this.lowpass.type = 'lowpass';
-          this.lowpass.frequency.value = 1850;
-          this.lowpass.Q.value = 0.6;
+          this.comp = this.ctx.createDynamicsCompressor();
+          this.comp.threshold.value = -18;
+          this.comp.knee.value = 24;
+          this.comp.ratio.value = 6;
 
-          this.compressor = this.ctx.createDynamicsCompressor();
-          this.compressor.threshold.value = -16;
-          this.compressor.knee.value = 18;
-          this.compressor.ratio.value = 4;
+          this.sfxGain.connect(this.masterGain);
+          this.masterGain.connect(this.filter);
+          this.filter.connect(this.comp);
+          this.comp.connect(this.ctx.destination);
 
-          this.masterGain.connect(this.lowpass);
-          this.lowpass.connect(this.compressor);
-          this.compressor.connect(this.ctx.destination);
+          // Gentle warm repulsor hum (sine + soft low-passed triangle)
+          this.humGain = this.ctx.createGain();
+          this.humGain.gain.value = 0.0;
+          this.humGain.connect(this.sfxGain);
 
-          // Soft Repulsor Hum (pure sine + heavily filtered triangle — zero ear fatigue!)
-          this.thrusterGain = this.ctx.createGain();
-          this.thrusterGain.gain.value = 0.0;
-          this.thrusterFilter = this.ctx.createBiquadFilter();
-          this.thrusterFilter.type = 'lowpass';
-          this.thrusterFilter.frequency.value = 340;
+          this.humOsc1 = this.ctx.createOscillator();
+          this.humOsc1.type = 'sine';
+          this.humOsc1.frequency.value = 82;
+          const h1Gain = this.ctx.createGain();
+          h1Gain.gain.value = 0.55;
+          this.humOsc1.connect(h1Gain);
+          h1Gain.connect(this.humGain);
 
-          this.thrusterOsc1 = this.ctx.createOscillator();
-          this.thrusterOsc1.type = 'sine';
-          this.thrusterOsc1.frequency.value = 68;
+          this.humOsc2 = this.ctx.createOscillator();
+          this.humOsc2.type = 'triangle';
+          this.humOsc2.frequency.value = 164;
+          const h2Filter = this.ctx.createBiquadFilter();
+          h2Filter.type = 'lowpass';
+          h2Filter.frequency.value = 340;
+          const h2Gain = this.ctx.createGain();
+          h2Gain.gain.value = 0.14;
+          this.humOsc2.connect(h2Filter);
+          h2Filter.connect(h2Gain);
+          h2Gain.connect(this.humGain);
 
-          this.thrusterOsc2 = this.ctx.createOscillator();
-          this.thrusterOsc2.type = 'triangle';
-          this.thrusterOsc2.frequency.value = 136;
+          this.humOsc1.start();
+          this.humOsc2.start();
 
-          const subMix = this.ctx.createGain();
-          subMix.gain.value = 0.22;
-          this.thrusterOsc1.connect(this.thrusterFilter);
-          this.thrusterOsc2.connect(subMix);
-          subMix.connect(this.thrusterFilter);
-          this.thrusterFilter.connect(this.thrusterGain);
-          this.thrusterGain.connect(this.masterGain);
-          this.thrusterOsc1.start();
-          this.thrusterOsc2.start();
-
-          // Soft Brown Noise Wind Buffer
+          // Soft Brown-noise high-altitude airflow wind (much warmer than white noise!)
           const bufLen = this.ctx.sampleRate * 2;
           const brownBuf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
           const data = brownBuf.getChannelData(0);
-          let last = 0;
+          let lastOut = 0.0;
           for (let i = 0; i < bufLen; i++) {
             const white = Math.random() * 2 - 1;
-            data[i] = (last + 0.02 * white) / 1.02;
-            last = data[i];
-            data[i] *= 3.0;
+            data[i] = (lastOut + 0.02 * white) / 1.02;
+            lastOut = data[i];
+            data[i] *= 2.8;
           }
           const windSrc = this.ctx.createBufferSource();
           windSrc.buffer = brownBuf;
           windSrc.loop = true;
 
           this.windFilter = this.ctx.createBiquadFilter();
-          this.windFilter.type = 'bandpass';
+          this.windFilter.type = 'lowpass';
           this.windFilter.frequency.value = 260;
-          this.windFilter.Q.value = 0.55;
 
           this.windGain = this.ctx.createGain();
-          this.windGain.gain.value = 0;
+          this.windGain.gain.value = 0.0;
 
           windSrc.connect(this.windFilter);
           this.windFilter.connect(this.windGain);
-          this.windGain.connect(this.masterGain);
+          this.windGain.connect(this.sfxGain);
           windSrc.start();
 
-          this.ready = true;
+          this.initialized = true;
+          this.setVolumes();
         } catch (err) {
           console.warn('Audio init skipped:', err);
         }
       },
 
       setVolumes() {
-        if (this.masterGain && this.ctx) {
-          this.masterGain.gain.setTargetAtTime(state.muted ? 0 : 0.24 * state.sfxVol, this.ctx.currentTime, 0.05);
+        const activeMaster = state.muted ? 0 : 1;
+        if (this.ctx && this.masterGain && this.sfxGain) {
+          const now = this.ctx.currentTime;
+          this.masterGain.gain.setTargetAtTime(0.32 * activeMaster, now, 0.05);
+          this.sfxGain.gain.setTargetAtTime(state.sfxVol, now, 0.05);
         }
         if (this.musicEl) {
-          this.musicEl.volume = state.muted ? 0 : Math.min(1, state.musicVol * 0.85);
+          this.musicEl.volume = state.muted ? 0 : Math.min(1, state.musicVol * 0.75);
         }
-      },
-
-      update(thrustAvg, speed, active) {
-        if (!this.ready || !this.ctx || state.muted || !active) {
-          if (this.thrusterGain && this.ctx) this.thrusterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
-          if (this.windGain && this.ctx) this.windGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
-          return;
-        }
-        const now = this.ctx.currentTime;
-        const speedN = Math.min(1, speed / 95);
-        const tGain = Math.min(0.45, 0.04 + thrustAvg * 0.26 + speedN * 0.12);
-        this.thrusterGain.gain.setTargetAtTime(tGain, now, 0.08);
-        this.thrusterOsc1.frequency.setTargetAtTime(62 + thrustAvg * 38 + speedN * 52, now, 0.08);
-        this.thrusterOsc2.frequency.setTargetAtTime(124 + thrustAvg * 74 + speedN * 98, now, 0.08);
-        this.thrusterFilter.frequency.setTargetAtTime(220 + thrustAvg * 420 + speedN * 560, now, 0.08);
-
-        this.windGain.gain.setTargetAtTime(speedN * 0.52, now, 0.1);
-        this.windFilter.frequency.setTargetAtTime(180 + speedN * 520, now, 0.1);
-      },
-
-      playSonicBoom() {
-        if (!this.ready || !this.ctx || state.muted) return;
-        const now = this.ctx.currentTime;
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(135, now);
-        osc.frequency.exponentialRampToValueAtTime(34, now + 0.55);
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.linearRampToValueAtTime(0.95, now + 0.03);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
-        osc.connect(gain);
-        gain.connect(this.masterGain);
-        osc.start(now);
-        osc.stop(now + 0.76);
-      },
-
-      playRingChime(combo) {
-        if (!this.ready || !this.ctx || state.muted) return;
-        const now = this.ctx.currentTime;
-        const base = 440 * Math.pow(1.06, Math.min(8, combo));
-        [1, 1.5].forEach((mult, idx) => {
-          const osc = this.ctx.createOscillator();
-          const gain = this.ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(base * mult, now + idx * 0.06);
-          gain.gain.setValueAtTime(0.001, now + idx * 0.06);
-          gain.gain.linearRampToValueAtTime(0.26, now + idx * 0.06 + 0.02);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.06 + 0.55);
-          osc.connect(gain);
-          gain.connect(this.masterGain);
-          osc.start(now + idx * 0.06);
-          osc.stop(now + idx * 0.06 + 0.6);
-        });
       },
 
       loadMusicFile(url) {
-        if (this.musicEl) {
-          this.musicEl.pause();
-          this.musicEl.src = '';
+        try {
+          if (this.musicEl) {
+            this.musicEl.pause();
+            this.musicEl.src = '';
+          }
+          const audio = new Audio(url);
+          audio.loop = true;
+          audio.volume = state.muted ? 0 : Math.min(1, state.musicVol * 0.75);
+          audio.play().catch(() => {});
+          this.musicEl = audio;
+        } catch (err) {
+          console.warn('Music load skipped:', err);
         }
-        const audio = new Audio(url);
-        audio.loop = true;
-        audio.volume = state.muted ? 0 : Math.min(1, state.musicVol * 0.85);
-        audio.play().catch(() => {});
-        this.musicEl = audio;
+      },
+
+      update(thrust, speed, active) {
+        if (!this.initialized || !this.ctx || !active) {
+          if (this.humGain && this.ctx) {
+            this.humGain.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.08);
+            this.windGain.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.08);
+          }
+          return;
+        }
+        const now = this.ctx.currentTime;
+        const clampedT = Math.max(0, Math.min(1, thrust));
+        const normSpd = Math.max(0, Math.min(1, speed / 95));
+
+        this.humOsc1.frequency.setTargetAtTime(76 + clampedT * 42 + normSpd * 30, now, 0.08);
+        this.humOsc2.frequency.setTargetAtTime(152 + clampedT * 84 + normSpd * 60, now, 0.08);
+        this.humGain.gain.setTargetAtTime(0.05 + clampedT * 0.16, now, 0.08);
+
+        this.windFilter.frequency.setTargetAtTime(220 + normSpd * 980, now, 0.09);
+        this.windGain.gain.setTargetAtTime(normSpd * 0.24, now, 0.09);
+      },
+
+      playSonicBoom() {
+        if (!this.initialized || !this.ctx || state.muted) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(145, now);
+        osc.frequency.exponentialRampToValueAtTime(34, now + 0.55);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.55, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+        osc.connect(g);
+        g.connect(this.sfxGain);
+        osc.start(now);
+        osc.stop(now + 0.68);
+      },
+
+      playRingChime(combo) {
+        if (!this.initialized || !this.ctx || state.muted) return;
+        const now = this.ctx.currentTime;
+        const base = 440 * Math.pow(1.06, Math.min(combo, 10));
+        [base, base * 1.25, base * 1.5].forEach((freq, i) => {
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + i * 0.055);
+          g.gain.setValueAtTime(0.001, now + i * 0.055);
+          g.gain.linearRampToValueAtTime(0.16, now + i * 0.055 + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.45);
+          osc.connect(g);
+          g.connect(this.sfxGain);
+          osc.start(now + i * 0.055);
+          osc.stop(now + i * 0.055 + 0.48);
+        });
       }
     };
 
     /* =====================================================================
-     * 5. PROCEDURAL PBR TEXTURES (6 Facade Styles + Roof + Metal + Road + Park)
+     * 5. PROCEDURAL BRUSHED-METAL ARMOR MATERIALS & PMREM ENVIRONMENT MAP
      * ===================================================================== */
-    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4);
-
-    function configTex(canvasEl, rx = 1, ry = 1, isColor = true) {
-      const tex = new THREE.CanvasTexture(canvasEl);
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(rx, ry);
-      if (isColor) tex.encoding = THREE.sRGBEncoding;
-      tex.anisotropy = maxAniso;
-      return tex;
-    }
-
-    // Generate 6 crisp 512x512 architectural Manhattan facade textures (each represents ~12m × 12m physical tile)
-    function createFacadeTexture(styleIndex) {
+    function makeBrushedMetalTexture(baseHex, streakAlpha = 0.09) {
       const c = document.createElement('canvas');
-      c.width = 512; c.height = 512;
-      const ctx = c.getContext('2d');
-
-      const styles = [
-        // 0: Midtown Blue Curtain Glass
-        { wall: '#1f364d', spandrel: '#122233', glassA: '#4e84b4', glassB: '#285278', mullion: '#0f1b28', cols: 4, rows: 4, litCol: '#ffe6ad', frameW: 8 },
-        // 1: Bronze Corporate Glass
-        { wall: '#3e3028', spandrel: '#241b16', glassA: '#80644e', glassB: '#4c3a2e', mullion: '#1b1411', cols: 4, rows: 4, litCol: '#ffdf9e', frameW: 8 },
-        // 2: Art Deco Limestone
-        { wall: '#cfc2ad', spandrel: '#b6a68c', glassA: '#3b4e63', glassB: '#233142', mullion: '#a09076', cols: 4, rows: 4, litCol: '#ffe1a1', frameW: 16 },
-        // 3: Dark Charcoal Steel Tower
-        { wall: '#202630', spandrel: '#141920', glassA: '#3d5066', glassB: '#1d2938', mullion: '#0d1117', cols: 4, rows: 4, litCol: '#d9ecff', frameW: 10 },
-        // 4: NYC Terracotta / Red Brick Residential
-        { wall: '#7c3f34', spandrel: '#643128', glassA: '#2a3846', glassB: '#19232c', mullion: '#dcd2c4', cols: 4, rows: 4, litCol: '#ffd894', frameW: 20 },
-        // 5: Modern Precast Concrete Office
-        { wall: '#b8bec6', spandrel: '#9aa2ad', glassA: '#3f5f7a', glassB: '#223647', mullion: '#828b96', cols: 4, rows: 4, litCol: '#fff0c8', frameW: 14 }
-      ];
-      const s = styles[styleIndex % styles.length];
-      ctx.fillStyle = s.wall;
-      ctx.fillRect(0, 0, 512, 512);
-
-      // Subtle architectural surface noise
-      for (let i = 0; i < 650; i++) {
-        const alpha = Math.random() * 0.06;
-        ctx.fillStyle = Math.random() > 0.5 ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha})`;
-        ctx.fillRect(Math.random() * 512, Math.random() * 512, 10 + Math.random() * 20, 2 + Math.random() * 6);
-      }
-
-      const cellW = 512 / s.cols;
-      const cellH = 512 / s.rows;
-      for (let r = 0; r < s.rows; r++) {
-        // Horizontal floor spandrel band
-        ctx.fillStyle = s.spandrel;
-        ctx.fillRect(0, r * cellH, 512, 22);
-        // Subtle bevel highlight
-        ctx.fillStyle = 'rgba(255,255,255,0.08)';
-        ctx.fillRect(0, r * cellH + 22, 512, 3);
-
-        for (let col = 0; col < s.cols; col++) {
-          const x = col * cellW + s.frameW;
-          const y = r * cellH + 24;
-          const w = cellW - s.frameW * 2;
-          const h = cellH - 34;
-
-          // Window pane gradient
-          const wg = ctx.createLinearGradient(x, y, x + w, y + h);
-          wg.addColorStop(0, s.glassA);
-          wg.addColorStop(0.55, s.glassB);
-          wg.addColorStop(1, '#101824');
-          ctx.fillStyle = wg;
-          ctx.fillRect(x, y, w, h);
-
-          // Subtle interior blinds / ceiling bounce hint
-          if ((r * 7 + col * 13 + styleIndex * 5) % 3 === 0) {
-            ctx.fillStyle = 'rgba(255,255,255,0.12)';
-            ctx.fillRect(x + 2, y + 2, w - 4, h * 0.22);
-          }
-
-          // Center mullion
-          ctx.fillStyle = s.mullion;
-          ctx.fillRect(x + w * 0.5 - 1.5, y, 3, h);
-          ctx.fillRect(x, y + h * 0.52, w, 2.5);
-
-          // Outer frame stroke
-          ctx.strokeStyle = 'rgba(0,0,0,0.42)';
-          ctx.lineWidth = 2;
-          ctx.strokeRect(x, y, w, h);
-
-          // Diagonal glass sheen
-          ctx.fillStyle = 'rgba(220,242,255,0.08)';
-          ctx.beginPath();
-          ctx.moveTo(x, y);
-          ctx.lineTo(x + w * 0.45, y);
-          ctx.lineTo(x, y + h * 0.72);
-          ctx.closePath();
-          ctx.fill();
-
-          // Warm recessed sill for brick/limestone
-          if (styleIndex === 2 || styleIndex === 4) {
-            ctx.fillStyle = '#ddd3c2';
-            ctx.fillRect(x - 3, y + h, w + 6, 5);
-          }
-        }
-      }
-      return configTex(c, 1, 1, true);
-    }
-
-    // Clean flat architectural gravel rooftop texture (zero weird floating roof boxes!)
-    function createRoofTexture() {
-      const c = document.createElement('canvas');
-      c.width = 256; c.height = 256;
-      const ctx = c.getContext('2d');
-      ctx.fillStyle = '#585e66';
-      ctx.fillRect(0, 0, 256, 256);
-      for (let i = 0; i < 2400; i++) {
-        const v = 72 + Math.floor(Math.random() * 44);
-        ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
-        ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
-      }
-      ctx.strokeStyle = '#383d44';
-      ctx.lineWidth = 10;
-      ctx.strokeRect(5, 5, 246, 246);
-      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-      ctx.lineWidth = 2;
-      for (let k = 64; k < 256; k += 64) {
-        ctx.beginPath(); ctx.moveTo(k, 10); ctx.lineTo(k, 246); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(10, k); ctx.lineTo(246, k); ctx.stroke();
-      }
-      return configTex(c, 1, 1, true);
-    }
-
-    // Brushed metallic texture for Candy Crimson & Gold armor plates
-    function createBrushedMetalTexture(baseHex, streakHex) {
-      const c = document.createElement('canvas');
-      c.width = 256; c.height = 256;
+      c.width = 256;
+      c.height = 256;
       const ctx = c.getContext('2d');
       ctx.fillStyle = baseHex;
       ctx.fillRect(0, 0, 256, 256);
-      for (let i = 0; i < 320; i++) {
-        ctx.fillStyle = streakHex;
-        ctx.globalAlpha = 0.04 + Math.random() * 0.08;
-        ctx.fillRect(0, Math.random() * 256, 256, 1 + Math.random() * 2);
+      for (let i = 0; i < 420; i++) {
+        const y = Math.random() * 256;
+        ctx.fillStyle = Math.random() > 0.5
+          ? `rgba(255,255,255,${streakAlpha * Math.random()})`
+          : `rgba(0,0,0,${streakAlpha * Math.random()})`;
+        ctx.fillRect(0, y, 256, 1);
       }
-      ctx.globalAlpha = 0.14;
-      ctx.strokeStyle = '#090b0f';
+      // Subtle panel micro-seams
+      ctx.strokeStyle = 'rgba(0,0,0,0.16)';
       ctx.lineWidth = 2;
-      ctx.strokeRect(8, 8, 240, 240);
-      ctx.beginPath();
-      ctx.moveTo(0, 128); ctx.lineTo(256, 128);
-      ctx.moveTo(128, 0); ctx.lineTo(128, 256);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      return configTex(c, 1, 1, true);
+      ctx.strokeRect(4, 4, 248, 248);
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.encoding = THREE.sRGBEncoding;
+      return tex;
     }
 
-    // Asphalt road texture with crisp double yellow center lines & dashed lanes
-    function createRoadTexture() {
-      const c = document.createElement('canvas');
-      c.width = 512; c.height = 512;
-      const ctx = c.getContext('2d');
-      ctx.fillStyle = '#262b33';
-      ctx.fillRect(0, 0, 512, 512);
-      for (let i = 0; i < 4000; i++) {
-        const g = 34 + Math.floor(Math.random() * 20);
-        ctx.fillStyle = `rgb(${g},${g + 3},${g + 6})`;
-        ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
-      }
-      // Subtle tire wear paths
-      ctx.fillStyle = 'rgba(12, 14, 18, 0.25)';
-      ctx.fillRect(92, 0, 72, 512);
-      ctx.fillRect(348, 0, 72, 512);
-      // Outer white edge lines
-      ctx.fillStyle = '#dce2ea';
-      ctx.fillRect(16, 0, 8, 512);
-      ctx.fillRect(488, 0, 8, 512);
-      // Double yellow center line
-      ctx.fillStyle = '#eab308';
-      ctx.fillRect(247, 0, 6, 512);
-      ctx.fillRect(259, 0, 6, 512);
-      // Dashed lane dividers
-      ctx.fillStyle = 'rgba(220,226,234,0.75)';
-      for (let y = 24; y < 512; y += 96) {
-        ctx.fillRect(130, y, 5, 44);
-        ctx.fillRect(377, y, 5, 44);
-      }
-      return configTex(c, 1, 16, true);
+    const suitCrimsonMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: makeBrushedMetalTexture('#9e1118', 0.10),
+      metalness: 0.86,
+      roughness: 0.24
+    });
+    const suitGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: makeBrushedMetalTexture('#cfa042', 0.09),
+      metalness: 0.90,
+      roughness: 0.22
+    });
+    const suitGunmetalMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: makeBrushedMetalTexture('#28303b', 0.12),
+      metalness: 0.72,
+      roughness: 0.42
+    });
+    const arcGlowMat = new THREE.MeshBasicMaterial({
+      color: 0x76f3ff
+    });
+
+    // Dynamic PMREM sky reflection map for crisp metallic suit & glass sheen
+    let pmremGen = null;
+    let currentEnvRT = null;
+    try {
+      pmremGen = new THREE.PMREMGenerator(renderer);
+      pmremGen.compileEquirectangularShader();
+    } catch (err) {
+      pmremGen = null;
     }
 
-    // Grass texture for Central Park
-    function createGrassTexture() {
-      const c = document.createElement('canvas');
-      c.width = 256; c.height = 256;
-      const ctx = c.getContext('2d');
-      ctx.fillStyle = '#3f6e38';
-      ctx.fillRect(0, 0, 256, 256);
-      for (let i = 0; i < 3200; i++) {
-        const g = 88 + Math.floor(Math.random() * 56);
-        const r = 48 + Math.floor(Math.random() * 34);
-        ctx.fillStyle = `rgb(${r},${g},42)`;
-        ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 3);
+    function updateEnvironmentMap(preset) {
+      if (!pmremGen) return;
+      try {
+        const envScene = new THREE.Scene();
+        const envGeo = new THREE.SphereGeometry(20, 16, 10);
+        const envMat = new THREE.ShaderMaterial({
+          side: THREE.BackSide,
+          uniforms: {
+            uTop: { value: new THREE.Color(preset.zenith) },
+            uMid: { value: new THREE.Color(preset.midSky) },
+            uHor: { value: new THREE.Color(preset.horizon) },
+            uGround: { value: new THREE.Color(preset.hemiGround) }
+          },
+          vertexShader: `
+            varying vec3 vDir;
+            void main() {
+              vDir = normalize(position);
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uTop;
+            uniform vec3 uMid;
+            uniform vec3 uHor;
+            uniform vec3 uGround;
+            varying vec3 vDir;
+            void main() {
+              float y = vDir.y;
+              vec3 col;
+              if (y >= 0.0) {
+                col = mix(uHor, uMid, smoothstep(0.0, 0.30, y));
+                col = mix(col, uTop, smoothstep(0.28, 0.85, y));
+              } else {
+                col = mix(uHor, uGround, smoothstep(0.0, -0.35, y));
+              }
+              gl_FragColor = vec4(col, 1.0);
+            }
+          `
+        });
+        envScene.add(new THREE.Mesh(envGeo, envMat));
+        const nextRT = pmremGen.fromScene(envScene, 0.04);
+        if (currentEnvRT) currentEnvRT.dispose();
+        currentEnvRT = nextRT;
+        scene.environment = nextRT.texture;
+        envGeo.dispose();
+        envMat.dispose();
+      } catch (err) {
+        console.warn('EnvMap skipped:', err);
       }
-      return configTex(c, 12, 16, true);
     }
-
-    const facadeTextures = [0, 1, 2, 3, 4, 5].map(i => createFacadeTexture(i));
-    const roofTexture = createRoofTexture();
-    const roadTexture = createRoadTexture();
-    const grassTexture = createGrassTexture();
-    const crimsonMetalTex = createBrushedMetalTexture('#a61018', '#ff6454');
-    const goldMetalTex = createBrushedMetalTexture('#dfb13c', '#fff0a8');
 
     /* =====================================================================
-     * 6. SHADERS: SKY DOME, CLOUD LAYER, OCEAN & CENTRAL PARK LAKE
+     * 6. ATMOSPHERIC SKY DOME, VOLUMETRIC CLOUDS & WATER SHADERS
      * ===================================================================== */
-    // Atmospheric Sky Dome Shader
     const skyUniforms = {
       uZenith:  { value: new THREE.Color(TIME_PRESETS.day.zenith) },
       uMid:     { value: new THREE.Color(TIME_PRESETS.day.midSky) },
@@ -958,141 +823,148 @@
       uNight:   { value: 0.0 },
       uTime:    { value: 0.0 }
     };
-    const skyMat = new THREE.ShaderMaterial({
-      uniforms: skyUniforms,
-      side: THREE.BackSide,
-      depthWrite: false,
-      vertexShader: `
-        varying vec3 vWorldDir;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldDir = normalize(position);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uZenith;
-        uniform vec3 uMid;
-        uniform vec3 uHorizon;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunCol;
-        uniform float uNight;
-        uniform float uTime;
-        varying vec3 vWorldDir;
 
-        float hash21(vec2 p) {
-          p = fract(p * vec2(123.34, 456.21));
-          p += dot(p, p + 45.32);
-          return fract(p.x * p.y);
-        }
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(2650, 28, 18),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        uniforms: skyUniforms,
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uZenith;
+          uniform vec3 uMid;
+          uniform vec3 uHorizon;
+          uniform vec3 uSunDir;
+          uniform vec3 uSunCol;
+          uniform float uNight;
+          uniform float uTime;
+          varying vec3 vDir;
 
-        void main() {
-          vec3 d = normalize(vWorldDir);
-          float h = clamp(d.y, 0.0, 1.0);
-          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.28, h));
-          col = mix(col, uZenith, smoothstep(0.22, 0.85, h));
-
-          // Sun disk & atmospheric scattering halo
-          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-          col += uSunCol * pow(sunDot, 10.0) * 0.35;
-          col += uSunCol * smoothstep(0.9965, 0.9992, sunDot) * (1.8 - uNight * 1.1);
-
-          // Stars at night
-          if (uNight > 0.15 && h > 0.05) {
-            vec2 sp = floor(d.xz / (h + 0.15) * 140.0);
-            float st = hash21(sp);
-            float twinkle = 0.7 + 0.3 * sin(uTime * 2.4 + st * 40.0);
-            if (st > 0.9945) col += vec3(0.85, 0.92, 1.0) * uNight * twinkle * smoothstep(0.05, 0.35, h);
+          float hash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
           }
 
-          // Subtle ground hemisphere fill
-          if (d.y < 0.0) {
-            col = mix(uHorizon, uZenith * 0.45, smoothstep(0.0, -0.35, d.y));
+          void main() {
+            vec3 d = normalize(vDir);
+            float h = clamp(d.y, -0.2, 1.0);
+            vec3 col = mix(uHorizon, uMid, smoothstep(-0.02, 0.25, h));
+            col = mix(col, uZenith, smoothstep(0.22, 0.86, h));
+
+            // Atmospheric sun disk + Mie glow
+            float sDot = max(dot(d, normalize(uSunDir)), 0.0);
+            col += uSunCol * pow(sDot, 12.0) * (0.28 - 0.16 * uNight);
+            col += uSunCol * smoothstep(0.996, 0.9992, sDot) * (1.2 - 0.5 * uNight);
+
+            // Subtle twinkling stars visible at sunset/night
+            if (uNight > 0.15 && d.y > 0.05) {
+              vec2 starGrid = floor((d.xz / (d.y + 0.18)) * 95.0);
+              float sVal = hash21(starGrid);
+              if (sVal > 0.992) {
+                float tw = 0.55 + 0.45 * sin(uTime * 2.4 + sVal * 90.0);
+                col += vec3(0.85, 0.92, 1.0) * tw * uNight * smoothstep(0.05, 0.35, d.y);
+              }
+            }
+
+            gl_FragColor = vec4(col, 1.0);
           }
-          gl_FragColor = vec4(col, 1.0);
-        }
-      `
-    });
-    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(5400, 32, 20), skyMat);
+        `
+      })
+    );
+    skyDome.frustumCulled = false;
     scene.add(skyDome);
 
-    // Volumetric-feel Multi-layer Procedural Cloud Deck (You can fly ABOVE it!)
+    // Overhead drifting cloud deck at Y = 395m (fly right THROUGH it to upper sky!)
     const cloudUniforms = {
-      uTime: { value: 0.0 },
-      uTint: { value: new THREE.Color(TIME_PRESETS.day.cloudTint) },
-      uSunDir: { value: TIME_PRESETS.day.sunDir.clone() },
-      uNight: { value: 0.0 }
+      uTint:  { value: new THREE.Color(TIME_PRESETS.day.cloudTint) },
+      uNight: { value: 0.0 },
+      uTime:  { value: 0.0 }
     };
-    const cloudMat = new THREE.ShaderMaterial({
-      uniforms: cloudUniforms,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      vertexShader: `
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        void main() {
-          vUv = uv;
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform float uTime;
-        uniform vec3 uTint;
-        uniform float uNight;
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-
-        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-        float noise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-                     mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-        }
-        float fbm(vec2 p) {
-          float v = 0.0, a = 0.5;
-          for (int i = 0; i < 4; i++) {
-            v += a * noise(p);
-            p *= 2.03;
-            a *= 0.5;
+    const cloudLayer = new THREE.Mesh(
+      new THREE.PlaneGeometry(4600, 4600, 1, 1),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+        uniforms: cloudUniforms,
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec2 vWorldXZ;
+          void main() {
+            vUv = uv;
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldXZ = wp.xz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
           }
-          return v;
-        }
-        void main() {
-          vec2 p = vWorldPos.xz * 0.00075 + vec2(uTime * 0.0045, uTime * 0.002);
-          float n = fbm(p);
-          float dist = length(vWorldPos.xz) / 3600.0;
-          float edgeFade = smoothstep(1.0, 0.35, dist);
-          float alpha = smoothstep(0.46, 0.78, n) * edgeFade * (0.72 - uNight * 0.25);
-          if (alpha < 0.01) discard;
-          vec3 shade = mix(uTint * 0.72, uTint * 1.08, smoothstep(0.45, 0.85, n));
-          gl_FragColor = vec4(shade, alpha);
-        }
-      `
-    });
-    const cloudDeck = new THREE.Mesh(new THREE.PlaneGeometry(7600, 7600, 1, 1), cloudMat);
-    cloudDeck.rotation.x = -Math.PI / 2;
-    cloudDeck.position.y = 560;
-    scene.add(cloudDeck);
+        `,
+        fragmentShader: `
+          uniform vec3 uTint;
+          uniform float uNight;
+          uniform float uTime;
+          varying vec2 vUv;
+          varying vec2 vWorldXZ;
 
-    // Animated Water Shader Factory (used for both East/Hudson Ocean & Central Park Lake)
-    function createWaterMaterial(waveScale = 0.015, speed = 0.45, isLake = false) {
+          float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+          }
+          float noise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash(i);
+            float b = hash(i + vec2(1.0, 0.0));
+            float c = hash(i + vec2(0.0, 1.0));
+            float d = hash(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+          float fbm(vec2 p) {
+            float v = 0.0;
+            float a = 0.5;
+            for (int i = 0; i < 4; i++) {
+              v += a * noise(p);
+              p *= 2.04;
+              a *= 0.5;
+            }
+            return v;
+          }
+          void main() {
+            vec2 p = vWorldXZ * 0.00145 + vec2(uTime * 0.011, uTime * 0.004);
+            float n = fbm(p);
+            float edge = 1.0 - smoothstep(0.32, 0.49, length(vUv - 0.5));
+            float alpha = smoothstep(0.50, 0.78, n) * edge * (0.68 - uNight * 0.25);
+            if (alpha < 0.01) discard;
+            vec3 col = mix(uTint * 0.76, uTint * 1.06, smoothstep(0.48, 0.85, n));
+            gl_FragColor = vec4(col, alpha);
+          }
+        `
+      })
+    );
+    cloudLayer.rotation.x = -Math.PI / 2;
+    cloudLayer.position.y = 395;
+    scene.add(cloudLayer);
+
+    // Animated Fresnel Water Shader (shared style for Ocean & Central Park Lake)
+    function createWaterMaterial(waveScale) {
       return new THREE.ShaderMaterial({
         uniforms: {
-          uTime: { value: 0.0 },
-          uDeep: { value: new THREE.Color(TIME_PRESETS.day.waterDeep) },
+          uDeep:    { value: new THREE.Color(TIME_PRESETS.day.waterDeep) },
           uShallow: { value: new THREE.Color(TIME_PRESETS.day.waterShallow) },
-          uSkyCol: { value: new THREE.Color(TIME_PRESETS.day.horizon) },
-          uSunDir: { value: TIME_PRESETS.day.sunDir.clone() },
-          uSunCol: { value: new THREE.Color(TIME_PRESETS.day.sunColor) },
-          uWaveScale: { value: waveScale },
-          uSpeed: { value: speed }
+          uSkyCol:  { value: new THREE.Color(TIME_PRESETS.day.horizon) },
+          uSunDir:  { value: TIME_PRESETS.day.sunDir.clone() },
+          uSunCol:  { value: new THREE.Color(TIME_PRESETS.day.sunColor) },
+          uTime:    { value: 0.0 },
+          uScale:   { value: waveScale }
         },
-        transparent: isLake,
         vertexShader: `
           varying vec3 vWorldPos;
           void main() {
@@ -1102,342 +974,328 @@
           }
         `,
         fragmentShader: `
-          uniform float uTime;
           uniform vec3 uDeep;
           uniform vec3 uShallow;
           uniform vec3 uSkyCol;
           uniform vec3 uSunDir;
           uniform vec3 uSunCol;
-          uniform float uWaveScale;
-          uniform float uSpeed;
+          uniform float uTime;
+          uniform float uScale;
           varying vec3 vWorldPos;
 
           void main() {
-            vec2 p = vWorldPos.xz * uWaveScale;
-            float w1 = sin(p.x * 3.1 + uTime * uSpeed * 1.4) * cos(p.y * 2.4 - uTime * uSpeed * 1.1);
-            float w2 = sin(p.x * 6.7 - uTime * uSpeed * 1.9 + p.y * 4.2) * 0.5;
-            vec3 normal = normalize(vec3((w1 + w2) * 0.045, 1.0, (w1 - w2) * 0.045));
-            vec3 viewDir = normalize(cameraPosition - vWorldPos);
-            float fresnel = pow(1.0 - max(dot(viewDir, normal), 0.0), 3.6);
-            vec3 waterCol = mix(uDeep, uShallow, clamp(0.35 + (w1 + w2) * 0.25, 0.0, 1.0));
-            vec3 refl = reflect(-viewDir, normal);
-            float spec = pow(max(dot(refl, normalize(uSunDir)), 0.0), 72.0);
-            vec3 col = mix(waterCol, uSkyCol, fresnel * 0.68) + uSunCol * spec * 1.1;
-            gl_FragColor = vec4(col, ${isLake ? '0.92' : '1.0'});
+            vec2 p = vWorldPos.xz * uScale;
+            float w1 = sin(p.x * 1.7 + uTime * 1.1) * cos(p.y * 1.3 - uTime * 0.8);
+            float w2 = sin(p.x * 3.1 - p.y * 2.4 + uTime * 1.7);
+            vec3 n = normalize(vec3((w1 + w2 * 0.45) * 0.08, 1.0, (w2 - w1 * 0.45) * 0.08));
+
+            vec3 vDir = normalize(cameraPosition - vWorldPos);
+            float ndotv = max(dot(n, vDir), 0.0);
+            float fresnel = 0.06 + 0.94 * pow(1.0 - ndotv, 4.0);
+
+            vec3 waterCol = mix(uDeep, uShallow, 0.35 + 0.35 * (w1 * 0.5 + 0.5));
+            vec3 col = mix(waterCol, uSkyCol, clamp(fresnel * 0.72, 0.0, 0.78));
+
+            vec3 hVec = normalize(normalize(uSunDir) + vDir);
+            float spec = pow(max(dot(n, hVec), 0.0), 96.0);
+            col += uSunCol * spec * 1.15;
+
+            float dist = length(cameraPosition - vWorldPos);
+            float fogF = 1.0 - exp(-pow(dist * 0.00032, 2.0));
+            col = mix(col, uSkyCol, clamp(fogF, 0.0, 0.92));
+
+            gl_FragColor = vec4(col, 1.0);
           }
         `
       });
     }
 
-    const oceanMat = createWaterMaterial(0.014, 0.72, false);
-    const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), oceanMat);
+    const oceanMat = createWaterMaterial(0.032);
+    const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(5200, 5200), oceanMat);
     oceanMesh.rotation.x = -Math.PI / 2;
     oceanMesh.position.y = Y_LEVELS.OCEAN;
     scene.add(oceanMesh);
 
+    const lakeMat = createWaterMaterial(0.085);
+
     /* =====================================================================
-     * 7. MANHATTAN ISLAND, ROADS, HOLE-CARVED CENTRAL PARK LAKE & BRIDGE
+     * 7. CRISP 512×512 FACADE, ROOF, PARK & WORLD-MAPPED MANHATTAN ROAD TEXTURES
      * ===================================================================== */
-    const cityGroup = new THREE.Group();
-    scene.add(cityGroup);
+    function createFacadeTexture(variant) {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
 
-    // Concrete seawall foundation slab below road height
-    const islandFoundation = new THREE.Mesh(
-      new THREE.BoxGeometry(ISLAND_HALF_W * 2 + 24, Y_LEVELS.ROAD - Y_LEVELS.ISLAND_BASE + 4.4, ISLAND_HALF_D * 2 + 24),
-      new THREE.MeshStandardMaterial({ color: 0x3f454d, roughness: 0.92, metalness: 0.05 })
-    );
-    islandFoundation.position.y = (Y_LEVELS.ROAD + Y_LEVELS.OCEAN) * 0.5 - 0.1;
-    cityGroup.add(islandFoundation);
+      const styles = [
+        { bg: '#203142', win: '#4f7fa4', winAlt: '#3b6485', frame: '#162330', cols: 6, rows: 8, pad: 7 }, // 0 Midtown Blue Glass
+        { bg: '#3c2e24', win: '#8c694a', winAlt: '#6e5138', frame: '#291e16', cols: 6, rows: 8, pad: 7 }, // 1 Bronze Glass
+        { bg: '#b9ac94', win: '#314454', winAlt: '#243442', frame: '#94866f', cols: 5, rows: 7, pad: 12 }, // 2 Art Deco Limestone
+        { bg: '#1e232a', win: '#42566e', winAlt: '#2d3d50', frame: '#13161b', cols: 8, rows: 10, pad: 5 }, // 3 Charcoal Steel Curtain
+        { bg: '#7b3c2d', win: '#2a3742', winAlt: '#3a4a57', frame: '#59291e', cols: 5, rows: 6, pad: 14 }, // 4 NYC Red Brick
+        { bg: '#90969e', win: '#344c61', winAlt: '#466178', frame: '#71767d', cols: 6, rows: 7, pad: 10 }  // 5 Precast Concrete
+      ];
+      const st = styles[variant % styles.length];
+      ctx.fillStyle = st.bg;
+      ctx.fillRect(0, 0, 512, 512);
 
-    // Dark asphalt base pad strictly under roads (y = -0.02) so intersections match cleanly
-    const asphaltBase = new THREE.Mesh(
-      new THREE.PlaneGeometry(ISLAND_HALF_W * 2, ISLAND_HALF_D * 2),
-      new THREE.MeshStandardMaterial({ color: 0x262b33, roughness: 0.92, metalness: 0.02 })
-    );
-    asphaltBase.rotation.x = -Math.PI / 2;
-    asphaltBase.position.y = Y_LEVELS.ROAD - 0.015;
-    cityGroup.add(asphaltBase);
+      // Subtle architectural concrete/brick grain
+      for (let i = 0; i < 650; i++) {
+        ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)';
+        ctx.fillRect(Math.random() * 512, Math.random() * 512, 8 + Math.random() * 14, 3);
+      }
 
-    // Avenue & Crosstown Street lane stripes (clean single road layer at y = 0.0)
-    const roadMat = new THREE.MeshStandardMaterial({ map: roadTexture, roughness: 0.88, metalness: 0.04 });
-    const aveGeo = new THREE.PlaneGeometry(ROAD_WIDTH, ISLAND_HALF_D * 2 - 40);
-    AVENUES_X.forEach(ax => {
-      const m = new THREE.Mesh(aveGeo, roadMat);
-      m.rotation.x = -Math.PI / 2;
-      m.position.set(ax, Y_LEVELS.ROAD, 0);
-      cityGroup.add(m);
-    });
-    const stGeo = new THREE.PlaneGeometry(ISLAND_HALF_W * 2 - 40, ROAD_WIDTH);
-    const stRoadTex = roadTexture.clone();
-    stRoadTex.needsUpdate = true;
-    stRoadTex.rotation = Math.PI / 2;
-    stRoadTex.center.set(0.5, 0.5);
-    const stRoadMat = new THREE.MeshStandardMaterial({ map: stRoadTex, roughness: 0.88, metalness: 0.04 });
-    STREETS_Z.forEach(sz => {
-      const m = new THREE.Mesh(stGeo, stRoadMat);
-      m.rotation.x = -Math.PI / 2;
-      m.position.set(0, Y_LEVELS.ROAD + 0.005, sz);
-      cityGroup.add(m);
-    });
+      // Window grid
+      const cw = 512 / st.cols;
+      const ch = 512 / st.rows;
+      for (let r = 0; r < st.rows; r++) {
+        // Horizontal spandrel floor ledge
+        ctx.fillStyle = st.frame;
+        ctx.fillRect(0, r * ch, 512, st.pad * 0.65);
 
-    // Crisp intersection asphalt cleanout pads + crosswalk stripes
-    const interMat = new THREE.MeshStandardMaterial({ color: 0x282e37, roughness: 0.9 });
-    const interGeo = new THREE.PlaneGeometry(ROAD_WIDTH + 0.5, ROAD_WIDTH + 0.5);
-    const cwMat = new THREE.MeshBasicMaterial({ color: 0xd8dee6 });
-    const cwGeo = new THREE.PlaneGeometry(1.1, 3.6);
-    AVENUES_X.forEach(ax => {
-      STREETS_Z.forEach(sz => {
-        const pad = new THREE.Mesh(interGeo, interMat);
-        pad.rotation.x = -Math.PI / 2;
-        pad.position.set(ax, Y_LEVELS.ROAD + 0.012, sz);
-        cityGroup.add(pad);
-        // Simple clean crosswalk bars on N/S sides
-        for (let k = -7.5; k <= 7.5; k += 3.0) {
-          const b1 = new THREE.Mesh(cwGeo, cwMat);
-          b1.rotation.x = -Math.PI / 2;
-          b1.position.set(ax + k, Y_LEVELS.ROAD + 0.018, sz + HALF_ROAD + 2.1);
-          cityGroup.add(b1);
-          const b2 = new THREE.Mesh(cwGeo, cwMat);
-          b2.rotation.x = -Math.PI / 2;
-          b2.position.set(ax + k, Y_LEVELS.ROAD + 0.018, sz - HALF_ROAD - 2.1);
-          cityGroup.add(b2);
+        for (let col = 0; col < st.cols; col++) {
+          const x = col * cw + st.pad;
+          const y = r * ch + st.pad;
+          const w = cw - st.pad * 2;
+          const h = ch - st.pad * 2;
+
+          // Subtle sill/frame shadow
+          ctx.fillStyle = st.frame;
+          ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+
+          const grad = ctx.createLinearGradient(x, y, x, y + h);
+          const pick = ((r * 7 + col * 13 + variant * 3) % 5 === 0) ? st.winAlt : st.win;
+          grad.addColorStop(0, pick);
+          grad.addColorStop(0.55, '#1d2d3d');
+          grad.addColorStop(1, '#263a4d');
+          ctx.fillStyle = grad;
+          ctx.fillRect(x, y, w, h);
+
+          // Tiny vertical mullion & subtle interior blinds hint
+          ctx.fillStyle = 'rgba(255,255,255,0.08)';
+          ctx.fillRect(x + 2, y + 2, w - 4, h * (0.14 + ((r + col) % 3) * 0.08));
+          ctx.fillStyle = 'rgba(10,16,24,0.45)';
+          ctx.fillRect(x + w * 0.5 - 1, y, 2, h);
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.encoding = THREE.sRGBEncoding;
+      tex.anisotropy = maxAniso;
+      return tex;
+    }
+
+    function createRoofTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#626870';
+      ctx.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 3200; i++) {
+        const v = 78 + Math.floor(Math.random() * 44);
+        ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
+        ctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
+      }
+      // Subtle parapet concrete border & tar seams
+      ctx.strokeStyle = '#3f444a';
+      ctx.lineWidth = 22;
+      ctx.strokeRect(11, 11, 490, 490);
+      ctx.strokeStyle = 'rgba(25,28,32,0.35)';
+      ctx.lineWidth = 2;
+      for (let x = 64; x < 512; x += 64) {
+        ctx.beginPath(); ctx.moveTo(x, 22); ctx.lineTo(x, 490); ctx.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.encoding = THREE.sRGBEncoding;
+      tex.anisotropy = maxAniso;
+      return tex;
+    }
+
+    function createParkPathTexture() {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#9c927d';
+      ctx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 1600; i++) {
+        const shade = Math.random() > 0.5 ? 'rgba(255,250,235,0.12)' : 'rgba(65,55,40,0.14)';
+        ctx.fillStyle = shade;
+        ctx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.encoding = THREE.sRGBEncoding;
+      tex.anisotropy = maxAniso;
+      return tex;
+    }
+
+    // Single-draw-call crisp Manhattan Road Grid texture mapped 1:1 onto island X/Z
+    function createManhattanRoadTexture() {
+      const size = 2048;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+
+      const mapX = (wx) => ((wx + ISLAND_HALF_W) / (ISLAND_HALF_W * 2)) * size;
+      const mapZ = (wz) => ((wz + ISLAND_HALF_D) / (ISLAND_HALF_D * 2)) * size;
+      const sx = size / (ISLAND_HALF_W * 2);
+      const sz = size / (ISLAND_HALF_D * 2);
+
+      // Rich dark asphalt base
+      ctx.fillStyle = '#252930';
+      ctx.fillRect(0, 0, size, size);
+
+      // Subtle asphalt speckle grain
+      for (let i = 0; i < 12000; i++) {
+        ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.05)';
+        ctx.fillRect(Math.random() * size, Math.random() * size, 3, 3);
+      }
+
+      // Draw sandy dark teal lakebed directly underneath lake hole (ZERO z-fighting!)
+      ctx.save();
+      ctx.fillStyle = '#0f3640';
+      ctx.beginPath();
+      ctx.ellipse(mapX(0), mapZ(12), 78 * sx, 132 * sz, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Double-yellow centerlines & white lane dashes on all AVENUES (N-S)
+      AVENUES_X.forEach(ax => {
+        const px = mapX(ax);
+        ctx.fillStyle = '#20242b';
+        ctx.fillRect(mapX(ax - HALF_ROAD), 0, ROAD_WIDTH * sx, size);
+
+        // Double yellow center
+        ctx.fillStyle = '#e5b832';
+        ctx.fillRect(px - 2.2, 0, 1.8, size);
+        ctx.fillRect(px + 0.4, 0, 1.8, size);
+
+        // White outer dashed lane lines
+        ctx.fillStyle = 'rgba(235,240,245,0.65)';
+        for (let wz = -ISLAND_HALF_D; wz < ISLAND_HALF_D; wz += 18) {
+          ctx.fillRect(mapX(ax - LANE_OFFSET * 0.95) - 1, mapZ(wz), 2, 8 * sz);
+          ctx.fillRect(mapX(ax + LANE_OFFSET * 0.95) - 1, mapZ(wz), 2, 8 * sz);
         }
       });
-    });
 
-    // ---- CENTRAL PARK WITH TRUE HOLE-CARVED LAKE (Zero Z-Fighting!) ----
-    const lakePts = [];
-    const lakeSegs = 40;
-    for (let i = 0; i < lakeSegs; i++) {
-      const a = (i / lakeSegs) * Math.PI * 2;
-      // Scenic organic Central Park lake contour (narrower waist at z ≈ 0 for stone bridge!)
-      const waist = 1.0 - 0.38 * Math.exp(-Math.pow(Math.sin(a), 2) * 5.0);
-      const rx = (68 + 14 * Math.sin(a * 2.0 + 0.5)) * waist;
-      const rz = 132 + 12 * Math.cos(a * 3.0);
-      lakePts.push(new THREE.Vector2(Math.cos(a) * rx, Math.sin(a) * rz));
-    }
-    const isInsideLake = (x, z, pad = 0) => {
-      const a = Math.atan2(z / 132, x / 68);
-      const waist = 1.0 - 0.38 * Math.exp(-Math.pow(Math.sin(a), 2) * 5.0);
-      const rx = (68 + 14 * Math.sin(a * 2.0 + 0.5)) * waist + pad;
-      const rz = 132 + 12 * Math.cos(a * 3.0) + pad;
-      return (x * x) / (rx * rx) + (z * z) / (rz * rz) <= 1.0;
-    };
+      // Double-yellow centerlines & white lane dashes on all STREETS (E-W)
+      STREETS_Z.forEach(stz => {
+        const py = mapZ(stz);
+        ctx.fillStyle = '#20242b';
+        ctx.fillRect(0, mapZ(stz - HALF_ROAD), size, ROAD_WIDTH * sz);
 
-    // Park Perimeter Sidewalk Frame (y = 0.35m)
-    const parkSidewalk = new THREE.Mesh(
-      new THREE.BoxGeometry((PARK_HALF_W + 10) * 2, 0.36, (PARK_HALF_D + 10) * 2),
-      new THREE.MeshStandardMaterial({ color: 0xaab0b8, roughness: 0.9 })
-    );
-    parkSidewalk.position.y = Y_LEVELS.SIDEWALK - 0.18;
-    // Wait: carve the lake hole out of the sidewalk slab too so NOTHING sits under water!
-    const parkSwShape = new THREE.Shape();
-    const swW = PARK_HALF_W + 10, swD = PARK_HALF_D + 10;
-    parkSwShape.moveTo(-swW, -swD); parkSwShape.lineTo(swW, -swD);
-    parkSwShape.lineTo(swW, swD); parkSwShape.lineTo(-swW, swD);
-    parkSwShape.closePath();
-    const lakeHoleSW = new THREE.Path(lakePts);
-    parkSwShape.holes.push(lakeHoleSW);
-    const parkSwMesh = new THREE.Mesh(
-      new THREE.ShapeGeometry(parkSwShape),
-      new THREE.MeshStandardMaterial({ color: 0xaab0b8, roughness: 0.9 })
-    );
-    parkSwMesh.rotation.x = -Math.PI / 2;
-    parkSwMesh.position.y = Y_LEVELS.SIDEWALK;
-    cityGroup.add(parkSwMesh);
+        ctx.fillStyle = '#e5b832';
+        ctx.fillRect(0, py - 2.2, size, 1.8);
+        ctx.fillRect(0, py + 0.4, size, 1.8);
 
-    // Park Grass Shape with REAL Hole Carved for the Lake (y = 0.44m)
-    const parkGrassShape = new THREE.Shape();
-    parkGrassShape.moveTo(-PARK_HALF_W, -PARK_HALF_D);
-    parkGrassShape.lineTo(PARK_HALF_W, -PARK_HALF_D);
-    parkGrassShape.lineTo(PARK_HALF_W, PARK_HALF_D);
-    parkGrassShape.lineTo(-PARK_HALF_W, PARK_HALF_D);
-    parkGrassShape.closePath();
-    const lakeHoleGrass = new THREE.Path(lakePts);
-    parkGrassShape.holes.push(lakeHoleGrass);
-    const parkGrassGeo = new THREE.ShapeGeometry(parkGrassShape);
-    // Fix UVs for grass tiling
-    const gPos = parkGrassGeo.attributes.position;
-    const gUv = new Float32Array(gPos.count * 2);
-    for (let i = 0; i < gPos.count; i++) {
-      gUv[i * 2] = (gPos.getX(i) + PARK_HALF_W) / (PARK_HALF_W * 2);
-      gUv[i * 2 + 1] = (gPos.getY(i) + PARK_HALF_D) / (PARK_HALF_D * 2);
-    }
-    parkGrassGeo.setAttribute('uv', new THREE.BufferAttribute(gUv, 2));
-    const parkGrassMesh = new THREE.Mesh(
-      parkGrassGeo,
-      new THREE.MeshStandardMaterial({ map: grassTexture, roughness: 0.95 })
-    );
-    parkGrassMesh.rotation.x = -Math.PI / 2;
-    parkGrassMesh.position.y = Y_LEVELS.PARK_GRASS;
-    cityGroup.add(parkGrassMesh);
-
-    // Solid Lake Bed sitting cleanly BELOW water (y = -0.45m)
-    const lakeBedGeo = new THREE.ShapeGeometry(new THREE.Shape(lakePts));
-    const lakeBedMesh = new THREE.Mesh(
-      lakeBedGeo,
-      new THREE.MeshStandardMaterial({ color: 0x1e353f, roughness: 0.98 })
-    );
-    lakeBedMesh.rotation.x = -Math.PI / 2;
-    lakeBedMesh.position.y = Y_LEVELS.LAKE_BED;
-    cityGroup.add(lakeBedMesh);
-
-    // Animated Central Park Lake Water Surface (y = 0.14m — clear separation from both grass & bed!)
-    const lakeMat = createWaterMaterial(0.055, 0.95, true);
-    const lakeWaterMesh = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(lakePts)), lakeMat);
-    lakeWaterMesh.rotation.x = -Math.PI / 2;
-    lakeWaterMesh.position.y = Y_LEVELS.LAKE_WATER;
-    cityGroup.add(lakeWaterMesh);
-
-    // Crisp Stone Embankment Wall ringing the lake edge (no soil seam!)
-    const rimVerts = [];
-    for (let i = 0; i < lakeSegs; i++) {
-      const p0 = lakePts[i];
-      const p1 = lakePts[(i + 1) % lakeSegs];
-      // Note rotation -PI/2 maps shape (x, y) -> world (x, z = -y)
-      const x0 = p0.x, z0 = -p0.y;
-      const x1 = p1.x, z1 = -p1.y;
-      const topY = Y_LEVELS.LAKE_RIM, botY = Y_LEVELS.LAKE_BED;
-      rimVerts.push(x0, botY, z0, x1, botY, z1, x1, topY, z1);
-      rimVerts.push(x0, botY, z0, x1, topY, z1, x0, topY, z0);
-    }
-    // Renamed from rimGeo to lakeRimGeo to avoid colliding with vehicle wheel rimGeo
-    const lakeRimGeo = new THREE.BufferGeometry();
-    lakeRimGeo.setAttribute('position', new THREE.Float32BufferAttribute(rimVerts, 3));
-    lakeRimGeo.computeVertexNormals();
-    const lakeRimMesh = new THREE.Mesh(
-      lakeRimGeo,
-      new THREE.MeshStandardMaterial({ color: 0x8f8a82, roughness: 0.9, side: THREE.DoubleSide })
-    );
-    cityGroup.add(lakeRimMesh);
-
-    // Scenic Arch Stone Pedestrian Bridge across the lake waist
-    const bridgeGroup = new THREE.Group();
-    const bridgeDeck = new THREE.Mesh(
-      new THREE.BoxGeometry(118, 1.4, 9.5),
-      new THREE.MeshStandardMaterial({ color: 0xb7b0a4, roughness: 0.85 })
-    );
-    bridgeDeck.position.y = 3.2;
-    bridgeGroup.add(bridgeDeck);
-    const railGeo = new THREE.BoxGeometry(118, 1.2, 0.5);
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x888177, roughness: 0.8 });
-    [-4.4, 4.4].forEach(rz => {
-      const r = new THREE.Mesh(railGeo, railMat);
-      r.position.set(0, 4.4, rz);
-      bridgeGroup.add(r);
-    });
-    // Stone piers anchored firmly into the lake bed
-    [-38, 0, 38].forEach(px => {
-      const pier = new THREE.Mesh(new THREE.BoxGeometry(4.5, 4.0, 10.5), railMat);
-      pier.position.set(px, 1.0, 0);
-      bridgeGroup.add(pier);
-    });
-    cityGroup.add(bridgeGroup);
-
-    // Instanced Trees strictly outside lake margin & inside park grass
-    function populateParkTrees(count) {
-      const trunkGeo = new THREE.CylinderGeometry(0.45, 0.65, 5.2, 6);
-      const canopyGeo = new THREE.DodecahedronGeometry(4.6, 0);
-      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4f3827, roughness: 0.95 });
-      const canopyMat = new THREE.MeshStandardMaterial({ color: 0x3f7b37, roughness: 0.9 });
-      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-      const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, count);
-      let placed = 0, tries = 0;
-      while (placed < count && tries < count * 20) {
-        tries++;
-        const x = (Math.random() * 2 - 1) * (PARK_HALF_W - 14);
-        const z = (Math.random() * 2 - 1) * (PARK_HALF_D - 14);
-        // Check shape coordinate (note lake shape rotated -PI/2 maps y -> -z)
-        if (isInsideLake(x, -z, 19)) continue;
-        if (Math.abs(z) < 12) continue; // Keep bridge approaches clear
-        const sc = 0.78 + Math.random() * 0.75;
-        _v1.set(x, Y_LEVELS.PARK_GRASS + 2.6 * sc, z);
-        _q1.identity();
-        _v2.set(sc, sc, sc);
-        _m1.compose(_v1, _q1, _v2);
-        trunks.setMatrixAt(placed, _m1);
-
-        _v1.set(x, Y_LEVELS.PARK_GRASS + 6.6 * sc, z);
-        _v2.set(sc * (0.95 + Math.random() * 0.3), sc * (0.85 + Math.random() * 0.35), sc * (0.95 + Math.random() * 0.3));
-        _m1.compose(_v1, _q1, _v2);
-        canopies.setMatrixAt(placed, _m1);
-        canopies.setColorAt(placed, new THREE.Color().setHSL(0.28 + (Math.random() - 0.5) * 0.05, 0.45, 0.32 + Math.random() * 0.14));
-        placed++;
-      }
-      trunks.count = placed;
-      canopies.count = placed;
-      if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
-      cityGroup.add(trunks, canopies);
-    }
-    populateParkTrees(QUALITY_PRESETS.quest.trees);
-
-    // Two Iconic Steel Suspension Bridges connecting Manhattan to Outer Shore
-    function buildSuspensionBridge(zPos) {
-      const g = new THREE.Group();
-      const steel = new THREE.MeshStandardMaterial({ color: 0x627080, metalness: 0.65, roughness: 0.4 });
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(1020, 3.2, 26), new THREE.MeshStandardMaterial({ color: 0x353b44, roughness: 0.85 }));
-      deck.position.set(0, 18, 0);
-      g.add(deck);
-      [-620, 620].forEach(tx => {
-        [-11, 11].forEach(tz => {
-          const tower = new THREE.Mesh(new THREE.BoxGeometry(7, 92, 5.5), steel);
-          tower.position.set(tx, 42, tz);
-          g.add(tower);
-        });
-        const cross = new THREE.Mesh(new THREE.BoxGeometry(6, 5, 27), steel);
-        cross.position.set(tx, 74, 0);
-        g.add(cross);
+        ctx.fillStyle = 'rgba(235,240,245,0.65)';
+        for (let wx = -ISLAND_HALF_W; wx < ISLAND_HALF_W; wx += 18) {
+          ctx.fillRect(mapX(wx), mapZ(stz - LANE_OFFSET * 0.95) - 1, 8 * sx, 2);
+          ctx.fillRect(mapX(wx), mapZ(stz + LANE_OFFSET * 0.95) - 1, 8 * sx, 2);
+        }
       });
-      g.position.set(0, 0, zPos);
-      // Place east/west approaches spanning across the river from island edge!
-      const bridgeE = g.clone(); bridgeE.position.set(960, 0, zPos);
-      const bridgeW = g.clone(); bridgeW.position.set(-960, 0, zPos);
-      cityGroup.add(bridgeE, bridgeW);
+
+      // Clean dark intersection boxes + crisp white NYC zebra crosswalks
+      AVENUES_X.forEach(ax => {
+        STREETS_Z.forEach(stz => {
+          const rx = mapX(ax - HALF_ROAD);
+          const ry = mapZ(stz - HALF_ROAD);
+          const rw = ROAD_WIDTH * sx;
+          const rh = ROAD_WIDTH * sz;
+          ctx.fillStyle = '#22262d';
+          ctx.fillRect(rx, ry, rw, rh);
+
+          ctx.fillStyle = 'rgba(238,242,248,0.85)';
+          const stripes = 6;
+          for (let i = 0; i < stripes; i++) {
+            const tx = rx + 4 + (i / stripes) * (rw - 8);
+            const ty = ry + 4 + (i / stripes) * (rh - 8);
+            // North & South zebra stripes
+            ctx.fillRect(tx, ry - 4, 3.2, 7);
+            ctx.fillRect(tx, ry + rh - 3, 3.2, 7);
+            // West & East zebra stripes
+            ctx.fillRect(rx - 4, ty, 7, 3.2);
+            ctx.fillRect(rx + rw - 3, ty, 7, 3.2);
+          }
+        });
+      });
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.encoding = THREE.sRGBEncoding;
+      tex.anisotropy = maxAniso;
+      return tex;
     }
-    buildSuspensionBridge(-435);
-    buildSuspensionBridge(435);
 
     /* =====================================================================
-     * 8. HOLLOW 5-QUAD SKYSCRAPERS WITH FAKE 3D INTERIOR PARALLAX SHADER
+     * 8. HOLLOW 5-QUAD (10-TRIANGLE) SKYSCRAPER SHELL + PARALLAX SHADER
      * ===================================================================== */
-    // Strictly 5 quads (10 triangles) — NO bottom face, NO interior geometry, FrontSide only!
-    function createHollowBoxGeometry() {
+    function createHollowBuildingGeometry() {
+      // Strictly 5 outer quads (front, back, right, left, roof). NO bottom face, NO interior!
+      // Base footprint centered at X=0, Z=0, Y strictly from 0.0 to 1.0
+      const positions = new Float32Array([
+        // +Z front face (normal 0,0,1)
+        -0.5, 0,  0.5,   0.5, 0,  0.5,   0.5, 1,  0.5,  -0.5, 1,  0.5,
+        // -Z back face (normal 0,0,-1)
+         0.5, 0, -0.5,  -0.5, 0, -0.5,  -0.5, 1, -0.5,   0.5, 1, -0.5,
+        // +X right face (normal 1,0,0)
+         0.5, 0,  0.5,   0.5, 0, -0.5,   0.5, 1, -0.5,   0.5, 1,  0.5,
+        // -X left face (normal -1,0,0)
+        -0.5, 0, -0.5,  -0.5, 0,  0.5,  -0.5, 1,  0.5,  -0.5, 1, -0.5,
+        // +Y roof face (normal 0,1,0)
+        -0.5, 1,  0.5,   0.5, 1,  0.5,   0.5, 1, -0.5,  -0.5, 1, -0.5
+      ]);
+      const normals = new Float32Array([
+         0, 0,  1,   0, 0,  1,   0, 0,  1,   0, 0,  1,
+         0, 0, -1,   0, 0, -1,   0, 0, -1,   0, 0, -1,
+         1, 0,  0,   1, 0,  0,   1, 0,  0,   1, 0,  0,
+        -1, 0,  0,  -1, 0,  0,  -1, 0,  0,  -1, 0,  0,
+         0, 1,  0,   0, 1,  0,   0, 1,  0,   0, 1,  0
+      ]);
+      const uvs = new Float32Array([
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1
+      ]);
+      const indices = [
+         0,  1,  2,   0,  2,  3,
+         4,  5,  6,   4,  6,  7,
+         8,  9, 10,   8, 10, 11,
+        12, 13, 14,  12, 14, 15,
+        16, 17, 18,  16, 18, 19
+      ];
       const geo = new THREE.BufferGeometry();
-      const pos = [];
-      const nrm = [];
-      const uv = [];
-      const addQuad = (p0, p1, p2, p3, n) => {
-        pos.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
-        for (let i = 0; i < 6; i++) nrm.push(...n);
-        uv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
-      };
-      // +Z front
-      addQuad([-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 1, 0.5], [-0.5, 1, 0.5], [0, 0, 1]);
-      // -Z back
-      addQuad([0.5, 0, -0.5], [-0.5, 0, -0.5], [-0.5, 1, -0.5], [0.5, 1, -0.5], [0, 0, -1]);
-      // +X right
-      addQuad([0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, -0.5], [0.5, 1, 0.5], [1, 0, 0]);
-      // -X left
-      addQuad([-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0.5], [-0.5, 1, -0.5], [-1, 0, 0]);
-      // +Y roof (flat clean gravel — zero weird floating rooftop objects!)
-      addQuad([-0.5, 1, 0.5], [0.5, 1, 0.5], [0.5, 1, -0.5], [-0.5, 1, -0.5], [0, 1, 0]);
-
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
       return geo;
     }
 
-    const buildingMaterials = [];
     const sharedSunDir = TIME_PRESETS.day.sunDir.clone();
     const sharedSunCol = new THREE.Color(TIME_PRESETS.day.sunColor);
     const sharedSkyCol = new THREE.Color(TIME_PRESETS.day.horizon);
     const sharedFogCol = new THREE.Color(TIME_PRESETS.day.fogColor);
 
-    function createBuildingShaderMaterial(facadeMap, styleIdx) {
+    const roofTexture = createRoofTexture();
+    const glassFactorPerType = [0.85, 0.72, 0.25, 0.65, 0.12, 0.28];
+    const buildingMaterials = [];
+
+    for (let i = 0; i < 6; i++) {
+      const facadeTex = createFacadeTexture(i);
       const mat = new THREE.ShaderMaterial({
+        side: THREE.FrontSide,
         uniforms: {
-          uFacadeMap: { value: facadeMap },
+          uFacadeMap: { value: facadeTex },
           uRoofMap:   { value: roofTexture },
           uSunDir:    { value: sharedSunDir },
           uSunCol:    { value: sharedSunCol },
@@ -1445,25 +1303,36 @@
           uFogCol:    { value: sharedFogCol },
           uFogDens:   { value: TIME_PRESETS.day.fogDensity },
           uNight:     { value: 0.0 },
-          uTileMeters:{ value: 12.0 }
+          uGlassness: { value: glassFactorPerType[i] }
         },
-        side: THREE.FrontSide,
         vertexShader: `
           attribute vec3 aScale;
           attribute vec3 aTint;
           varying vec2 vUv;
-          varying vec3 vNormalW;
+          varying vec3 vWorldNorm;
           varying vec3 vWorldPos;
-          varying vec3 vScale;
           varying vec3 vTint;
+
           void main() {
-            vUv = uv;
-            vScale = aScale;
             vTint = aTint;
-            vec4 localPos = vec4(position, 1.0);
-            vec4 worldPos = modelMatrix * instanceMatrix * localPos;
+            // Physical-meter window UV scaling prevents ANY texture stretching!
+            if (normal.y > 0.5) {
+              vUv = vec2(uv.x * (aScale.x / 16.0), uv.y * (aScale.z / 16.0));
+            } else if (abs(normal.z) > 0.5) {
+              vUv = vec2(uv.x * (aScale.x / 18.0), uv.y * (aScale.y / 22.0));
+            } else {
+              vUv = vec2(uv.x * (aScale.z / 18.0), uv.y * (aScale.y / 22.0));
+            }
+
+            vec3 localScaled = position * aScale;
+            #ifdef USE_INSTANCING
+              vec4 worldPos = modelMatrix * instanceMatrix * vec4(localScaled, 1.0);
+              vWorldNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+            #else
+              vec4 worldPos = modelMatrix * vec4(localScaled, 1.0);
+              vWorldNorm = normalize(mat3(modelMatrix) * normal);
+            #endif
             vWorldPos = worldPos.xyz;
-            vNormalW = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
             gl_Position = projectionMatrix * viewMatrix * worldPos;
           }
         `,
@@ -1476,495 +1345,568 @@
           uniform vec3 uFogCol;
           uniform float uFogDens;
           uniform float uNight;
-          uniform float uTileMeters;
+          uniform float uGlassness;
 
           varying vec2 vUv;
-          varying vec3 vNormalW;
+          varying vec3 vWorldNorm;
           varying vec3 vWorldPos;
-          varying vec3 vScale;
           varying vec3 vTint;
 
-          float hash21(vec2 p) {
-            p = fract(p * vec2(234.34, 435.345));
-            p += dot(p, p + 34.23);
-            return fract(p.x * p.y);
+          float hash2(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
           }
 
           void main() {
-            vec3 n = normalize(vNormalW);
+            vec3 n = normalize(vWorldNorm);
             vec3 viewDir = normalize(cameraPosition - vWorldPos);
-            float ndl = max(dot(n, normalize(uSunDir)), 0.0);
-            float amb = mix(0.42, 0.16, uNight);
+            float ndotl = max(dot(n, normalize(uSunDir)), 0.0);
 
-            vec3 albedo;
-            float reflAmt = 0.0;
-            vec3 emissive = vec3(0.0);
-
-            if (n.y > 0.65) {
-              // Clean gravel rooftop mapped in physical meters
-              vec2 rUv = vUv * (vec2(vScale.x, vScale.z) / 14.0);
-              albedo = texture2D(uRoofMap, rUv).rgb * mix(vec3(1.0), vTint, 0.25);
+            vec3 baseCol;
+            if (n.y > 0.5) {
+              // Flat clean gravel rooftop (zero weird junk!)
+              baseCol = texture2D(uRoofMap, vUv).rgb * vTint;
+              baseCol *= (0.48 + 0.62 * ndotl) * mix(vec3(1.0), uSunCol, 0.25);
             } else {
-              // Physical-meter facade UVs (zero stretching on tall skyscrapers!)
-              float horizSpan = abs(n.x) > 0.5 ? vScale.z : vScale.x;
-              vec2 physUv = vec2(vUv.x * (horizSpan / uTileMeters), vUv.y * (vScale.y / uTileMeters));
+              // Subtle 1-step fake 3D interior room parallax
+              vec2 pUv = vUv;
+              vec3 sampleCol = texture2D(uFacadeMap, pUv).rgb * vTint;
 
-              // Subtle 1-step fake 3D interior room parallax on glass faces
-              vec2 pUv = physUv;
-              vec3 tex = texture2D(uFacadeMap, pUv).rgb;
-              float lum = dot(tex, vec3(0.299, 0.587, 0.114));
-              bool isGlass = (lum < 0.38 || (tex.b > tex.r * 1.15));
+              // Schlick Fresnel sky reflection on glass panes
+              float luma = dot(sampleCol, vec3(0.299, 0.587, 0.114));
+              float paneMask = smoothstep(0.18, 0.42, luma) * uGlassness;
+              float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
+              vec3 lit = sampleCol * (0.42 + 0.66 * ndotl) * mix(vec3(1.0), uSunCol, 0.28);
+              lit = mix(lit, uSkyCol * 0.92, clamp(fresnel * paneMask * 0.85, 0.0, 0.62));
 
-              if (isGlass) {
-                reflAmt = 0.36;
-                // Automatic warm lit office windows at sunset/night
-                vec2 cellId = floor(physUv * 4.0);
-                float rnd = hash21(cellId + floor(vWorldPos.xz * 0.01));
-                float isLit = step(0.56, rnd) * uNight;
-                vec3 warmCol = mix(vec3(1.0, 0.80, 0.45), vec3(0.75, 0.90, 1.0), step(0.86, rnd));
-                emissive = warmCol * isLit * 0.88;
+              // Warm office window glow at sunset / night
+              if (uNight > 0.05) {
+                vec2 cell = floor(vUv * vec2(6.0, 8.0));
+                float rnd = hash2(cell + floor(vWorldPos.xz * 0.05));
+                if (rnd > 0.62 && luma > 0.18) {
+                  vec3 warm = mix(vec3(1.0, 0.78, 0.45), vec3(0.75, 0.90, 1.0), step(0.84, rnd));
+                  lit += warm * uNight * (0.55 + 0.45 * rnd);
+                }
               }
-              albedo = tex * vTint;
+              baseCol = lit;
             }
 
-            // Schlick Fresnel sky reflection on glass curtain walls
-            float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0);
-            vec3 color = albedo * (amb + ndl * uSunCol * (0.95 - uNight * 0.55));
-            color = mix(color, uSkyCol, fresnel * reflAmt * (1.0 - uNight * 0.45));
-            color += emissive;
-
-            // Ground ambient occlusion base darkening
-            color *= mix(0.62, 1.0, smoothstep(0.0, 18.0, vWorldPos.y));
-
-            // Exponential distance fog matching sky horizon
-            float d = length(cameraPosition - vWorldPos);
-            float fogF = 1.0 - exp(-pow(d * uFogDens, 2.0));
-            color = mix(color, uFogCol, clamp(fogF, 0.0, 1.0));
-
-            gl_FragColor = vec4(color, 1.0);
+            // Exponential atmospheric distance fog
+            float dist = length(cameraPosition - vWorldPos);
+            float fogF = 1.0 - exp(-pow(dist * uFogDens, 2.0));
+            vec3 finalCol = mix(baseCol, uFogCol, clamp(fogF, 0.0, 0.96));
+            gl_FragColor = vec4(finalCol, 1.0);
           }
         `
       });
       buildingMaterials.push(mat);
-      return mat;
     }
 
-    facadeTextures.forEach((tex, idx) => createBuildingShaderMaterial(tex, idx));
+    /* =====================================================================
+     * 9. MANHATTAN ISLAND, SINGLE-DRAW ROADS, CENTRAL PARK (CARVED LAKE!),
+     *    HERO APEX TOWER, HOLLOW SKYLINE & SUSPENSION BRIDGES
+     * ===================================================================== */
+    const cityGroup = new THREE.Group();
+    scene.add(cityGroup);
 
-    const hollowGeoBase = createHollowBoxGeometry();
+    // Island foundation quay wall down into ocean (top at -0.06m so strictly below ROAD 0.0!)
+    const islandFoundation = new THREE.Mesh(
+      new THREE.BoxGeometry(ISLAND_HALF_W * 2 + 12, 6.4, ISLAND_HALF_D * 2 + 12),
+      new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.92, metalness: 0.08 })
+    );
+    islandFoundation.position.y = -3.26;
+    cityGroup.add(islandFoundation);
+
+    // Single-draw-call Manhattan asphalt road grid (Y = 0.0)
+    const roadMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(ISLAND_HALF_W * 2, ISLAND_HALF_D * 2),
+      new THREE.MeshBasicMaterial({ map: createManhattanRoadTexture() })
+    );
+    roadMesh.rotation.x = -Math.PI / 2;
+    roadMesh.position.y = Y_LEVELS.ROAD;
+    cityGroup.add(roadMesh);
+
+    // Raised concrete sidewalk slabs inside every non-park Manhattan block (top at Y = 0.35m)
+    const sidewalkMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.88, metalness: 0.05 });
+
+    // Central Park Grass with REAL HOLE carved out for the lake (ZERO z-fighting!)
+    const parkShape = new THREE.Shape();
+    parkShape.moveTo(-PARK_HALF_W, -PARK_HALF_D);
+    parkShape.lineTo(PARK_HALF_W, -PARK_HALF_D);
+    parkShape.lineTo(PARK_HALF_W, PARK_HALF_D);
+    parkShape.lineTo(-PARK_HALF_W, PARK_HALF_D);
+    parkShape.closePath();
+
+    // Lake hole carved cleanly at shape Y = -12 (rotates to world Z = +12)
+    const lakeHole = new THREE.Path();
+    lakeHole.absellipse(0, -12, 74, 126, 0, Math.PI * 2, true);
+    parkShape.holes.push(lakeHole);
+
+    const parkGrassGeo = new THREE.ShapeGeometry(parkShape, 36);
+    parkGrassGeo.rotateX(-Math.PI / 2);
+    const parkGrassMesh = new THREE.Mesh(
+      parkGrassGeo,
+      new THREE.MeshStandardMaterial({ color: 0x3c6b3b, roughness: 0.95, metalness: 0.0 })
+    );
+    parkGrassMesh.position.y = Y_LEVELS.PARK_GRASS;
+    cityGroup.add(parkGrassMesh);
+
+    // Lake water strictly INSIDE the carved hole at Y = 0.14m (well below grass 0.44m!)
+    const lakeShape = new THREE.Shape();
+    lakeShape.absellipse(0, -12, 78, 130, 0, Math.PI * 2, false);
+    const lakeGeo = new THREE.ShapeGeometry(lakeShape, 36);
+    lakeGeo.rotateX(-Math.PI / 2);
+    const lakeMesh = new THREE.Mesh(lakeGeo, lakeMat);
+    lakeMesh.position.y = Y_LEVELS.LAKE_WATER;
+    cityGroup.add(lakeMesh);
+
+    // Stone embankment rim framing the carved lake (named lakeRimGeo — zero collision with vehicle wheels!)
+    const rimOuter = new THREE.Shape();
+    rimOuter.absellipse(0, -12, 78.5, 130.5, 0, Math.PI * 2, false);
+    const rimInner = new THREE.Path();
+    rimInner.absellipse(0, -12, 72.5, 124.5, 0, Math.PI * 2, true);
+    rimOuter.holes.push(rimInner);
+    const lakeRimGeo = new THREE.ExtrudeGeometry(rimOuter, { depth: 0.42, bevelEnabled: false, curveSegments: 32 });
+    lakeRimGeo.rotateX(-Math.PI / 2);
+    const lakeRimMesh = new THREE.Mesh(
+      lakeRimGeo,
+      new THREE.MeshStandardMaterial({ color: 0x807e78, roughness: 0.9, metalness: 0.04 })
+    );
+    lakeRimMesh.position.y = 0.08;
+    cityGroup.add(lakeRimMesh);
+
+    // Scenic gravel park promenade loop around the lake (Y = 0.53m)
+    const pathOuter = new THREE.Shape();
+    pathOuter.absellipse(0, -12, 92, 144, 0, Math.PI * 2, false);
+    const pathInner = new THREE.Path();
+    pathInner.absellipse(0, -12, 79, 131, 0, Math.PI * 2, true);
+    pathOuter.holes.push(pathInner);
+    const parkPathGeo = new THREE.ShapeGeometry(pathOuter, 32);
+    parkPathGeo.rotateX(-Math.PI / 2);
+    const parkPathMesh = new THREE.Mesh(
+      parkPathGeo,
+      new THREE.MeshStandardMaterial({ map: createParkPathTexture(), roughness: 0.94 })
+    );
+    parkPathMesh.position.y = Y_LEVELS.PARK_PATH;
+    cityGroup.add(parkPathMesh);
+
+    // Instanced Park Trees (placed strictly OUTSIDE lake + promenade!)
+    const treeCount = QUALITY_PRESETS[state.qualityKey].trees;
+    const trunkGeo = new THREE.CylinderGeometry(0.6, 0.9, 6.2, 6);
+    trunkGeo.translate(0, 3.1, 0);
+    const canopyGeo = new THREE.DodecahedronGeometry(4.8, 0);
+    canopyGeo.translate(0, 8.2, 0);
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5c4028, roughness: 0.95 }), treeCount);
+    const canopyInst = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0x2e5e2e, roughness: 0.9 }), treeCount);
+    let placedTrees = 0;
+    let tSeed = 42;
+    const rand = () => { tSeed = (tSeed * 1664525 + 1013904223) >>> 0; return tSeed / 4294967296; };
+    const dummy = new THREE.Object3D();
+    for (let attempt = 0; attempt < 900 && placedTrees < treeCount; attempt++) {
+      const tx = (rand() * 2 - 1) * (PARK_HALF_W - 14);
+      const tz = (rand() * 2 - 1) * (PARK_HALF_D - 14);
+      const ex = tx / 102;
+      const ez = (tz - 12) / 154;
+      if (ex * ex + ez * ez < 1.05) continue; // Keep clear of lake & stone path!
+      const sc = 0.8 + rand() * 0.65;
+      dummy.position.set(tx, Y_LEVELS.PARK_GRASS, tz);
+      dummy.scale.setScalar(sc);
+      dummy.rotation.y = rand() * Math.PI * 2;
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(placedTrees, dummy.matrix);
+      canopyInst.setMatrixAt(placedTrees, dummy.matrix);
+      placedTrees++;
+    }
+    trunkInst.count = placedTrees;
+    canopyInst.count = placedTrees;
+    trunkInst.frustumCulled = false;
+    canopyInst.frustumCulled = false;
+    cityGroup.add(trunkInst, canopyInst);
+
+    // 490m Iconic Glass-Titanium APEX / Hero Tower on the grand Midtown plaza north of Central Park!
+    const heroTowerPos = new THREE.Vector3(0, 0, -362.5);
+    const heroTowerGroup = new THREE.Group();
+    heroTowerGroup.position.copy(heroTowerPos);
+    const heroGlassMat = new THREE.MeshStandardMaterial({
+      map: buildingMaterials[0].uniforms.uFacadeMap.value,
+      metalness: 0.82,
+      roughness: 0.16,
+      color: 0xcbe8ff
+    });
+    const heroTrimMat = new THREE.MeshStandardMaterial({ color: 0x3b4858, metalness: 0.85, roughness: 0.25 });
+    [
+      { w: 72, d: 62, h: 170, y: 0 },
+      { w: 56, d: 48, h: 180, y: 170 },
+      { w: 40, d: 34, h: 110, y: 350 }
+    ].forEach(tier => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(tier.w, tier.h, tier.d), heroGlassMat);
+      m.position.y = tier.y + tier.h * 0.5;
+      heroTowerGroup.add(m);
+      const collar = new THREE.Mesh(new THREE.BoxGeometry(tier.w + 2.2, 4.0, tier.d + 2.2), heroTrimMat);
+      collar.position.y = tier.y + tier.h;
+      heroTowerGroup.add(collar);
+    });
+    // Subtle cyan architectural ring accent at top deck
+    const heroAccent = new THREE.Mesh(new THREE.TorusGeometry(19, 1.4, 8, 32), arcGlowMat);
+    heroAccent.rotation.x = Math.PI / 2;
+    heroAccent.position.y = 466;
+    heroTowerGroup.add(heroAccent);
+    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 2.2, 34, 8), heroTrimMat);
+    spire.position.y = 477;
+    heroTowerGroup.add(spire);
+    cityGroup.add(heroTowerGroup);
+
+    // Populate Hollow Manhattan Skyscrapers + Outer Borough Skyline (100% textured, 0 blank boxes!)
+    const hollowGeo = createHollowBuildingGeometry();
     const buildingBuckets = [[], [], [], [], [], []];
 
-    function pushBuilding(x, z, w, h, d, styleIdx, tintHex) {
-      buildingBuckets[styleIdx % 6].push({
-        x, z, w, h, d,
-        tint: tintHex ? new THREE.Color(tintHex) : new THREE.Color().setHSL(0.0, 0.0, 0.88 + Math.random() * 0.22)
-      });
+    function pushBuilding(x, y, z, w, h, d, typeIdx, rotY = 0) {
+      const shade = 0.86 + rand() * 0.26;
+      buildingBuckets[typeIdx % 6].push({ x, y, z, w, h, d, rotY, tint: [shade, shade * (0.97 + rand() * 0.06), shade * (0.96 + rand() * 0.08)] });
     }
 
-    // Populate authentic Manhattan block grid (strictly leaving roads & Central Park 100% open!)
-    const xRanges = [[-488, -459], [-421, -349], [-311, -239], [-201, 201], [239, 311], [349, 421], [459, 488]];
-    const zRanges = [[-628, -599], [-561, -454], [-416, -309], [-271, 271], [309, 416], [454, 561], [599, 628]];
+    // Manhattan blocks strictly BETWEEN roads (AVENUES_X & STREETS_Z)
+    const blockXs = [
+      [-494, -455], [-425, -345], [-315, -235],
+      [-205, 205],
+      [235, 315], [345, 425], [455, 494]
+    ];
+    const blockZs = [
+      [-628, -595], [-565, -450], [-420, -305],
+      [-275, 275],
+      [305, 420], [450, 565], [595, 628]
+    ];
 
-    xRanges.forEach(([x0, x1]) => {
-      zRanges.forEach(([z0, z1]) => {
+    const sidewalkDummy = new THREE.Object3D();
+    const sidewalkList = [];
+
+    blockXs.forEach(([x0, x1]) => {
+      blockZs.forEach(([z0, z1]) => {
+        // Central Park block already has grass/lake
         const cx = (x0 + x1) * 0.5;
         const cz = (z0 + z1) * 0.5;
-        // Skip Central Park center block
-        if (Math.abs(cx) < 205 && Math.abs(cz) < 275) return;
-        // Leave Midtown grand plaza open right around Hero 490m Tower (0, -362.5)
-        if (Math.abs(cx) < 100 && cz < -305 && cz > -420) return;
+        if (Math.abs(cx) < 10 && Math.abs(cz) < 10) return;
 
-        const blockW = x1 - x0;
-        const blockD = z1 - z0;
-        const cols = blockW > 110 ? 4 : (blockW > 55 ? 2 : 1);
-        const rows = blockD > 110 ? 4 : (blockD > 55 ? 2 : 1);
-        const cellW = blockW / cols;
-        const cellD = blockD / rows;
+        // Add clean raised sidewalk slab for the block
+        const bw = x1 - x0;
+        const bd = z1 - z0;
+        sidewalkList.push({ x: cx, z: cz, w: bw + 4, d: bd + 4 });
 
-        for (let i = 0; i < cols; i++) {
-          for (let j = 0; j < rows; j++) {
-            const bx = x0 + (i + 0.5) * cellW;
-            const bz = z0 + (j + 0.5) * cellD;
-            // Sidewalk pad beneath building block
-            const bw = Math.max(16, cellW - 7 - Math.random() * 6);
-            const bd = Math.max(16, cellD - 7 - Math.random() * 6);
-            // Taller skyline surrounding Midtown & Central Park!
-            const distMid = Math.hypot(bx * 0.85, bz + 300);
-            let h = 42 + Math.random() * 115;
-            if (distMid < 420) h += 65 + Math.random() * 135;
-            else if (Math.abs(bz) < 280) h += 40 + Math.random() * 90;
+        // Hero Tower Midtown plaza keeps center wide open!
+        if (Math.abs(cx) < 10 && cz < -300 && cz > -430) {
+          pushBuilding(-145, Y_LEVELS.SIDEWALK, -362, 62, 235, 76, 1);
+          pushBuilding(145, Y_LEVELS.SIDEWALK, -362, 62, 215, 76, 0);
+          return;
+        }
 
-            const styleIdx = Math.floor(Math.random() * 6);
-            pushBuilding(bx, bz, bw, h, bd, styleIdx);
-
-            // Clean architectural stepped upper tier (hollow box, zero weird roof props!)
-            if (h > 135 && Math.random() > 0.42) {
-              pushBuilding(bx, bz, bw * 0.72, h + 28 + Math.random() * 34, bd * 0.72, styleIdx);
+        // Subdivide large blocks into crisp high-rise Manhattan skyscrapers
+        const nx = bw > 140 ? 4 : (bw > 55 ? 2 : 1);
+        const nz = bd > 80 ? 2 : 1;
+        const cellW = bw / nx;
+        const cellD = bd / nz;
+        for (let ix = 0; ix < nx; ix++) {
+          for (let iz = 0; iz < nz; iz++) {
+            const px = x0 + (ix + 0.5) * cellW;
+            const pz = z0 + (iz + 0.5) * cellD;
+            const w = cellW * (0.76 + rand() * 0.14);
+            const d = cellD * (0.76 + rand() * 0.14);
+            // Taller dramatic Midtown towers near center-north & avenue spines!
+            const distFromCenter = Math.hypot(px * 0.65, pz * 0.45);
+            const h = Math.max(46, Math.min(340, 265 - distFromCenter * 0.25 + (rand() - 0.2) * 145));
+            const bType = Math.floor(rand() * 6);
+            pushBuilding(px, Y_LEVELS.SIDEWALK, pz, w, h, d, bType);
+            // Occasional sleek setback tier on tall towers
+            if (h > 165 && rand() > 0.42) {
+              pushBuilding(px, Y_LEVELS.SIDEWALK + h, pz, w * 0.64, 28 + rand() * 52, d * 0.64, bType);
             }
           }
         }
       });
     });
 
-    // Sidewalk concrete apron slabs along city blocks (y = 0.35m, zero intersection overlap)
-    const swMat = new THREE.MeshStandardMaterial({ color: 0x9fa6af, roughness: 0.9 });
-    xRanges.forEach(([x0, x1]) => {
-      zRanges.forEach(([z0, z1]) => {
-        const cx = (x0 + x1) * 0.5, cz = (z0 + z1) * 0.5;
-        if (Math.abs(cx) < 205 && Math.abs(cz) < 275) return;
-        const pad = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 + 12, 0.35, z1 - z0 + 12), swMat);
-        pad.position.set(cx, Y_LEVELS.SIDEWALK - 0.175, cz);
-        cityGroup.add(pad);
-      });
+    // Instanced raised sidewalks (1 single draw call!)
+    const swInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.34, 1), sidewalkMat, sidewalkList.length);
+    sidewalkList.forEach((s, idx) => {
+      sidewalkDummy.position.set(s.x, 0.18, s.z);
+      sidewalkDummy.scale.set(s.w, 1, s.d);
+      sidewalkDummy.updateMatrix();
+      swInst.setMatrixAt(idx, sidewalkDummy.matrix);
     });
+    swInst.frustumCulled = false;
+    cityGroup.add(swInst);
 
-    // Outer Borough Skyline across East & Hudson Rivers (100% textured using same 6 groups!)
-    const outerCount = QUALITY_PRESETS.quest.outerBuildings;
-    for (let i = 0; i < outerCount; i++) {
-      const side = Math.floor(Math.random() * 4);
-      let ox, oz;
-      if (side === 0) { ox = 740 + Math.random() * 620; oz = (Math.random() * 2 - 1) * 1150; }
-      else if (side === 1) { ox = -(740 + Math.random() * 620); oz = (Math.random() * 2 - 1) * 1150; }
-      else if (side === 2) { ox = (Math.random() * 2 - 1) * 1100; oz = 840 + Math.random() * 480; }
-      else { ox = (Math.random() * 2 - 1) * 1100; oz = -(840 + Math.random() * 480); }
-      const bw = 26 + Math.random() * 38;
-      const bd = 26 + Math.random() * 38;
-      const bh = 28 + Math.random() * 145;
-      pushBuilding(ox, oz, bw, bh, bd, i % 6);
+    // Outer Borough Skyline ring across East/Hudson Rivers (same 6 textured shaders — ZERO blank gray boxes!)
+    const outerTarget = QUALITY_PRESETS[state.qualityKey].outerBuildings;
+    for (let i = 0; i < outerTarget; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const ox = side * (860 + rand() * 440);
+      const oz = (rand() * 2 - 1) * 1250;
+      const ow = 40 + rand() * 60;
+      const od = 40 + rand() * 60;
+      const oh = 45 + rand() * 190;
+      pushBuilding(ox, Y_LEVELS.OCEAN + 1, oz, ow, oh, od, Math.floor(rand() * 6));
     }
 
-    // Build 6 InstancedMesh groups (only 6 draw calls for the ENTIRE Manhattan skyline!)
-    const dummy = new THREE.Object3D();
-    buildingBuckets.forEach((list, styleIdx) => {
-      if (list.length === 0) return;
-      const geo = hollowGeoBase.clone();
+    // Build exactly 6 InstancedMeshes (1 draw call per architectural facade type!)
+    for (let t = 0; t < 6; t++) {
+      const list = buildingBuckets[t];
+      if (!list.length) continue;
+      const geo = hollowGeo.clone();
       const scales = new Float32Array(list.length * 3);
       const tints = new Float32Array(list.length * 3);
-      const inst = new THREE.InstancedMesh(geo, buildingMaterials[styleIdx], list.length);
+      const inst = new THREE.InstancedMesh(geo, buildingMaterials[t], list.length);
       for (let i = 0; i < list.length; i++) {
         const b = list[i];
-        dummy.position.set(b.x, Y_LEVELS.SIDEWALK, b.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(b.w, b.h, b.d);
+        dummy.position.set(b.x, b.y, b.z);
+        dummy.rotation.set(0, b.rotY, 0);
+        dummy.scale.set(1, 1, 1); // Actual scale lives cleanly inside aScale for crisp window UVs!
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
-        scales[i * 3] = b.w; scales[i * 3 + 1] = b.h; scales[i * 3 + 2] = b.d;
-        tints[i * 3] = b.tint.r; tints[i * 3 + 1] = b.tint.g; tints[i * 3 + 2] = b.tint.b;
+        scales[i * 3] = b.w;
+        scales[i * 3 + 1] = b.h;
+        scales[i * 3 + 2] = b.d;
+        tints[i * 3] = b.tint[0];
+        tints[i * 3 + 1] = b.tint[1];
+        tints[i * 3 + 2] = b.tint[2];
       }
       geo.setAttribute('aScale', new THREE.InstancedBufferAttribute(scales, 3));
       geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(tints, 3));
-      inst.instanceMatrix.needsUpdate = true;
       inst.frustumCulled = false;
       cityGroup.add(inst);
-    });
-
-    // ---- ICONIC 490m HERO TOWER (Midtown Overlooking Central Park Lake) ----
-    const heroTowerPos = new THREE.Vector3(0, 0, -362.5);
-    const heroTowerGroup = new THREE.Group();
-    heroTowerGroup.position.copy(heroTowerPos);
-    const towerGlassMat = new THREE.MeshStandardMaterial({
-      map: facadeTextures[0].clone(),
-      color: 0xbfe2ff,
-      metalness: 0.78,
-      roughness: 0.16
-    });
-    towerGlassMat.map.needsUpdate = true;
-    towerGlassMat.map.repeat.set(3, 18);
-    const towerTrimMat = new THREE.MeshStandardMaterial({ color: 0xdce6f2, metalness: 0.85, roughness: 0.25 });
-    const towerAccentMat = new THREE.MeshBasicMaterial({ color: 0x38e4ff });
-
-    const tiers = [
-      { w: 72, d: 64, h: 190, y: 95 },
-      { w: 58, d: 52, h: 130, y: 255 },
-      { w: 42, d: 38, h: 100, y: 370 },
-      { w: 26, d: 26, h: 70,  y: 455 }
-    ];
-    tiers.forEach(t => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(t.w, t.h, t.d), towerGlassMat);
-      m.position.y = Y_LEVELS.SIDEWALK + t.y;
-      heroTowerGroup.add(m);
-      const collar = new THREE.Mesh(new THREE.BoxGeometry(t.w + 2.4, 2.2, t.d + 2.4), towerTrimMat);
-      collar.position.y = Y_LEVELS.SIDEWALK + t.y + t.h * 0.5;
-      heroTowerGroup.add(collar);
-    });
-    // Glowing cyan architectural crown beacon + sleek spire
-    const beaconRing = new THREE.Mesh(new THREE.TorusGeometry(18, 1.3, 12, 32), towerAccentMat);
-    beaconRing.rotation.x = Math.PI / 2;
-    beaconRing.position.y = Y_LEVELS.SIDEWALK + 324;
-    heroTowerGroup.add(beaconRing);
-    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 2.2, 58, 10), towerTrimMat);
-    spire.position.y = Y_LEVELS.SIDEWALK + 518;
-    heroTowerGroup.add(spire);
-    cityGroup.add(heroTowerGroup);
-
-    /* =====================================================================
-     * 9. REALISTIC PROFILED NYC VEHICLES (Cabs, Sedans, SUVs & MTA Buses!)
-     *    Strictly locked onto asphalt lanes — zero boats, zero water drifting!
-     * ===================================================================== */
-    // Build authentic car side-profile ExtrudeGeometry aligned forward along +Z
-    function buildVehicleProfile(points, width) {
-      const shape = new THREE.Shape();
-      shape.moveTo(points[0][0], points[0][1]);
-      for (let i = 1; i < points.length; i++) shape.lineTo(points[i][0], points[i][1]);
-      shape.closePath();
-      const geo = new THREE.ExtrudeGeometry(shape, {
-        depth: width,
-        bevelEnabled: true,
-        bevelThickness: 0.08,
-        bevelSize: 0.06,
-        bevelSegments: 2
-      });
-      // Center extrusion width on X=0, then rotate Y so shape X (+front) maps to +Z forward!
-      geo.translate(0, 0, -width * 0.5);
-      geo.rotateY(-Math.PI / 2);
-      return geo;
     }
 
-    const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 12);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.92, metalness: 0.1 });
-    const rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.30, 8);
-    rimGeo.rotateZ(Math.PI / 2);
-    const rimMat = new THREE.MeshStandardMaterial({ color: 0xc8d0da, roughness: 0.3, metalness: 0.85 });
-    const glassCarMat = new THREE.MeshStandardMaterial({ color: 0x162432, roughness: 0.12, metalness: 0.88 });
-    const headLightMat = new THREE.MeshBasicMaterial({ color: 0xfff4c8 });
-    const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff2828 });
-    const taxiSignMat = new THREE.MeshBasicMaterial({ color: 0xffdc5e });
-    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd0d6de, roughness: 0.25, metalness: 0.9 });
-
-    const sedanBodyGeo = buildVehicleProfile([
-      [-2.15, 0.32], [2.15, 0.32], [2.22, 0.72], [1.95, 0.86],
-      [1.05, 0.92], [0.42, 1.42], [-0.95, 1.42], [-1.52, 0.96], [-2.18, 0.88]
-    ], 1.72);
-    const suvBodyGeo = buildVehicleProfile([
-      [-2.25, 0.38], [2.25, 0.38], [2.28, 0.96], [1.18, 1.05],
-      [0.65, 1.78], [-1.95, 1.78], [-2.22, 1.05]
-    ], 1.88);
-    const busBodyGeo = buildVehicleProfile([
-      [-5.1, 0.42], [5.1, 0.42], [5.15, 2.75], [4.95, 2.95], [-5.0, 2.95], [-5.1, 2.75]
-    ], 2.38);
-
-    function createRealisticVehicle(type, paintColor) {
-      const car = new THREE.Group();
-      const paintMat = new THREE.MeshStandardMaterial({ color: paintColor, roughness: 0.26, metalness: 0.65 });
-
-      if (type === 'bus') {
-        const body = new THREE.Mesh(busBodyGeo, paintMat);
-        car.add(body);
-        const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.56, 0.35, 10.1), new THREE.MeshStandardMaterial({ color: 0x0b58a8, roughness: 0.4 }));
-        stripe.position.set(0, 1.12, 0);
-        car.add(stripe);
-        const windows = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.98, 9.2), glassCarMat);
-        windows.position.set(0, 2.02, 0.05);
-        car.add(windows);
-        const destLED = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.24, 0.08), taxiSignMat);
-        destLED.position.set(0, 2.66, 5.18);
-        car.add(destLED);
-        [[-1.18, -3.1], [1.18, -3.1], [-1.18, 0.2], [1.18, 0.2], [-1.18, 3.2], [1.18, 3.2]].forEach(([wx, wz]) => {
-          const w = new THREE.Mesh(wheelGeo, wheelMat); w.position.set(wx, 0.42, wz); car.add(w);
-          const r = new THREE.Mesh(rimGeo, rimMat); r.position.set(wx, 0.42, wz); car.add(r);
-        });
-        [[-0.85, 0.72, 5.20], [0.85, 0.72, 5.20]].forEach(([lx, ly, lz]) => {
-          const hl = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.2, 0.08), headLightMat);
-          hl.position.set(lx, ly, lz); car.add(hl);
-          const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.08), tailLightMat);
-          tl.position.set(lx, ly + 0.15, -5.18); car.add(tl);
-        });
-      } else {
-        const isSUV = (type === 'suv');
-        const body = new THREE.Mesh(isSUV ? suvBodyGeo : sedanBodyGeo, paintMat);
-        car.add(body);
-
-        // Wraparound dark tinted cabin glass
-        const winBox = new THREE.Mesh(
-          new THREE.BoxGeometry(isSUV ? 1.84 : 1.66, isSUV ? 0.56 : 0.42, isSUV ? 2.6 : 1.85),
-          glassCarMat
-        );
-        winBox.position.set(0, isSUV ? 1.40 : 1.15, isSUV ? -0.45 : -0.18);
-        car.add(winBox);
-
-        // Chrome front/rear bumpers & grille
-        const fBump = new THREE.Mesh(new THREE.BoxGeometry(isSUV ? 1.86 : 1.68, 0.18, 0.16), chromeMat);
-        fBump.position.set(0, 0.52, isSUV ? 2.28 : 2.22); car.add(fBump);
-        const rBump = fBump.clone(); rBump.position.z = isSUV ? -2.26 : -2.20; car.add(rBump);
-
-        // 4 real rubber tires + metallic alloy rims touching asphalt y = 0!
-        const wx = isSUV ? 0.96 : 0.88;
-        const wzF = isSUV ? 1.42 : 1.32;
-        const wzR = isSUV ? -1.42 : -1.32;
-        [[-wx, wzF], [wx, wzF], [-wx, wzR], [wx, wzR]].forEach(([x, z]) => {
-          const w = new THREE.Mesh(wheelGeo, wheelMat);
-          w.scale.setScalar(isSUV ? 1.12 : 1.0);
-          w.position.set(x, isSUV ? 0.40 : 0.36, z);
-          car.add(w);
-          const r = new THREE.Mesh(rimGeo, rimMat);
-          r.scale.setScalar(isSUV ? 1.12 : 1.0);
-          r.position.set(x, isSUV ? 0.40 : 0.36, z);
-          car.add(r);
-        });
-
-        // Glowing Headlights (+Z front) & Taillights (-Z rear)
-        const hlGeo = new THREE.BoxGeometry(0.36, 0.15, 0.08);
-        [[-0.62, 0.72], [0.62, 0.72]].forEach(([lx, ly]) => {
-          const hl = new THREE.Mesh(hlGeo, headLightMat);
-          hl.position.set(lx, ly, isSUV ? 2.29 : 2.21); car.add(hl);
-          const tl = new THREE.Mesh(hlGeo, tailLightMat);
-          tl.position.set(lx, ly + 0.06, isSUV ? -2.25 : -2.19); car.add(tl);
-        });
-
-        // Yellow Cab roof beacon & black-white checker band!
-        if (type === 'taxi') {
-          const sign = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.22, 0.30), taxiSignMat);
-          sign.position.set(0, 1.54, -0.15);
-          car.add(sign);
-          const band = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.12, 2.2), new THREE.MeshBasicMaterial({ color: 0x161616 }));
-          band.position.set(0, 0.80, 0);
-          car.add(band);
-        }
-      }
-      return car;
-    }
-
-    const vehicles = [];
-    const paintPalette = [0xb91c1c, 0x1d4ed8, 0xe5e7eb, 0x1f2937, 0x0f766e, 0x64748b, 0x9333ea];
-
-    function initTraffic(count) {
-      for (let i = 0; i < count; i++) {
-        const isAve = (i % 2 === 0);
-        const dir = (Math.random() > 0.5 ? 1 : -1);
-        const roll = Math.random();
-        const type = roll < 0.38 ? 'taxi' : (roll < 0.72 ? 'sedan' : (roll < 0.90 ? 'suv' : 'bus'));
-        const color = type === 'taxi' ? 0xf5b800 : (type === 'bus' ? 0xeef3f8 : paintPalette[i % paintPalette.length]);
-        const mesh = createRealisticVehicle(type, color);
-
-        let speed = (type === 'bus' ? 11 : 17) + Math.random() * 8;
-        let laneCoord, travelCoord, limit;
-
-        if (isAve) {
-          // Strict N-S Avenue lanes along Z (X fixed to right-hand lane!)
-          const ax = AVENUES_X[i % AVENUES_X.length];
-          laneCoord = ax + (dir > 0 ? -LANE_OFFSET : LANE_OFFSET);
-          limit = ISLAND_HALF_D - 45;
-          travelCoord = (Math.random() * 2 - 1) * limit;
-          mesh.position.set(laneCoord, Y_LEVELS.ROAD + 0.02, travelCoord);
-          mesh.rotation.y = dir > 0 ? 0 : Math.PI; // +Z forward matches 0 rad!
-        } else {
-          // Strict E-W Crosstown Street lanes along X (Z fixed to right-hand lane!)
-          const sz = STREETS_Z[i % STREETS_Z.length];
-          laneCoord = sz + (dir > 0 ? LANE_OFFSET : -LANE_OFFSET);
-          limit = ISLAND_HALF_W - 45;
-          travelCoord = (Math.random() * 2 - 1) * limit;
-          mesh.position.set(travelCoord, Y_LEVELS.ROAD + 0.02, laneCoord);
-          mesh.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-        }
-        cityGroup.add(mesh);
-        vehicles.push({ mesh, isAve, dir, speed, laneCoord, travelCoord, limit });
-      }
-    }
-    initTraffic(QUALITY_PRESETS.quest.vehicles);
-
-    /* =====================================================================
-     * 10. SKY TRAFFIC (JETS WITH CONTRAILS) & FLIGHT RINGS
-     * ===================================================================== */
-    const jets = [];
-    const jetMat = new THREE.MeshStandardMaterial({ color: 0xe6edf5, metalness: 0.5, roughness: 0.3 });
-    const jetAccentMat = new THREE.MeshStandardMaterial({ color: 0x0b63c5, metalness: 0.4, roughness: 0.4 });
-    const contrailMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false });
-
-    function createJet(radius, alt, speed, phase) {
+    // Two sleek Steel Suspension Bridges spanning the Hudson / East Rivers
+    function buildSuspensionBridge(zPos) {
       const g = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 18, 10), jetMat);
-      body.rotation.x = Math.PI / 2;
-      g.add(body);
-      const nose = new THREE.Mesh(new THREE.ConeGeometry(1.1, 4.5, 10), jetMat);
-      nose.rotation.x = Math.PI / 2;
-      nose.position.z = 11.2;
-      g.add(nose);
-      const wings = new THREE.Mesh(new THREE.BoxGeometry(19, 0.35, 3.6), jetAccentMat);
-      wings.position.z = 0.5;
-      g.add(wings);
-      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.4, 4.2, 3.2), jetAccentMat);
-      tail.position.set(0, 2.2, -7.8);
-      g.add(tail);
-      const trail = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 2.2, 85, 6), contrailMat);
-      trail.rotation.x = Math.PI / 2;
-      trail.position.z = -50;
-      g.add(trail);
-      scene.add(g);
-      jets.push({ group: g, radius, alt, speed, angle: phase, label: 'AIR-TRAFFIC' });
+      const steelMat = new THREE.MeshStandardMaterial({ color: 0x5c6673, metalness: 0.72, roughness: 0.42 });
+      [-685, 685].forEach(bx => {
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(360, 4, 28), steelMat);
+        deck.position.set(bx, 24, zPos);
+        g.add(deck);
+        [-95, 95].forEach(tx => {
+          const leg1 = new THREE.Mesh(new THREE.BoxGeometry(6, 98, 6), steelMat);
+          leg1.position.set(bx + tx, 43, zPos - 12);
+          const leg2 = leg1.clone();
+          leg2.position.z = zPos + 12;
+          const cross = new THREE.Mesh(new THREE.BoxGeometry(6, 8, 28), steelMat);
+          cross.position.set(bx + tx, 84, zPos);
+          g.add(leg1, leg2, cross);
+        });
+      });
+      cityGroup.add(g);
     }
-    createJet(660, 275, 0.14, 0.2);
-    createJet(920, 385, -0.10, 2.1);
-    createJet(1150, 495, 0.08, 4.3);
-
-    // Energy Flight Rings weaving through Manhattan skyline & Central Park
-    const rings = [];
-    const ringMatActive = new THREE.MeshBasicMaterial({ color: 0x38e4ff });
-    const ringMatDone = new THREE.MeshBasicMaterial({ color: 0xffc845, transparent: true, opacity: 0.4 });
-    const ringCoords = [
-      [0, 125, -220], [0, 165, -295], [135, 200, -345], [220, 140, -180],
-      [180, 95, 35], [-10, 58, 120], [-190, 110, 160], [-220, 160, -120],
-      [-140, 240, -340], [0, 345, -362], [0, 515, -362]
-    ];
-    ringCoords.forEach(([x, y, z], idx) => {
-      const grp = new THREE.Group();
-      const outer = new THREE.Mesh(new THREE.TorusGeometry(13.5, 0.72, 10, 32), ringMatActive.clone());
-      const inner = new THREE.Mesh(new THREE.TorusGeometry(11.6, 0.28, 8, 24), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 }));
-      grp.add(outer, inner);
-      grp.position.set(x, y, z);
-      grp.lookAt(ringCoords[(idx + 1) % ringCoords.length][0], ringCoords[(idx + 1) % ringCoords.length][1], ringCoords[(idx + 1) % ringCoords.length][2]);
-      scene.add(grp);
-      rings.push({ group: grp, outer, pos: new THREE.Vector3(x, y, z), cooldown: 0, label: `GATE-${idx + 1}` });
-    });
+    buildSuspensionBridge(-290);
+    buildSuspensionBridge(290);
 
     /* =====================================================================
-     * 11. SHARED MARK-X CANDY-CRIMSON & GOLD MATERIALS
+     * 10. PROFILED NYC VEHICLES (ZERO BOAT-BOXES!), STRICT LANE LOCK & SKY JETS
      * ===================================================================== */
-    const suitCrimsonMat = new THREE.MeshStandardMaterial({
-      map: crimsonMetalTex, color: 0xc2141e, metalness: 0.84, roughness: 0.22
+    const vehicles = [];
+    const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.34, 10);
+    wheelGeo.rotateZ(Math.PI / 2);
+    const wheelRimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.36, 8);
+    wheelRimGeo.rotateZ(Math.PI / 2);
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.9 });
+    const wheelRimMat = new THREE.MeshStandardMaterial({ color: 0xc8d0d8, metalness: 0.85, roughness: 0.25 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x1e354a, metalness: 0.9, roughness: 0.12 });
+    const headLightMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
+    const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff3b3b });
+
+    function buildVehicleMesh(kind, bodyColor) {
+      const g = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, metalness: 0.55, roughness: 0.35 });
+
+      const len = kind === 'bus' ? 10.2 : (kind === 'suv' ? 4.9 : 4.5);
+      const wid = kind === 'bus' ? 2.6 : 1.98;
+      const hLower = kind === 'bus' ? 1.7 : 0.82;
+      const hCab = kind === 'bus' ? 1.1 : 0.65;
+
+      // Extruded side-profile chassis (car silhouette oriented along +Z!)
+      const prof = new THREE.Shape();
+      if (kind === 'bus') {
+        prof.moveTo(-len * 0.5, 0.45);
+        prof.lineTo(len * 0.5, 0.45);
+        prof.lineTo(len * 0.5, 3.05);
+        prof.lineTo(-len * 0.5, 3.05);
+        prof.closePath();
+      } else {
+        prof.moveTo(-len * 0.5, 0.38);
+        prof.lineTo(len * 0.5, 0.38);
+        prof.lineTo(len * 0.48, 0.95);
+        prof.lineTo(len * 0.24, 1.05);
+        prof.lineTo(len * 0.12, 1.05 + hCab);
+        prof.lineTo(-len * (kind === 'suv' ? 0.44 : 0.28), 1.05 + hCab);
+        prof.lineTo(-len * 0.46, 1.02);
+        prof.lineTo(-len * 0.5, 0.90);
+        prof.closePath();
+      }
+      const chassisGeo = new THREE.ExtrudeGeometry(prof, { depth: wid, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.06, bevelSegments: 1 });
+      chassisGeo.translate(0, 0, -wid * 0.5);
+      chassisGeo.rotateY(-Math.PI / 2); // Align nose toward +Z!
+      const chassis = new THREE.Mesh(chassisGeo, bodyMat);
+      g.add(chassis);
+
+      // Cabin wrap glass band
+      const cabGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(wid * 0.96, hCab * 0.62, kind === 'bus' ? len * 0.90 : len * 0.46),
+        glassMat
+      );
+      cabGlass.position.set(0, kind === 'bus' ? 2.15 : 1.32, kind === 'bus' ? 0 : -0.18);
+      g.add(cabGlass);
+
+      // Taxi roof sign for NYC Yellow Cabs!
+      if (kind === 'taxi') {
+        const sign = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.22, 0.26), headLightMat);
+        sign.position.set(0, 1.82, -0.15);
+        g.add(sign);
+      }
+
+      // Chrome bumpers + crisp headlights (+Z) & taillights (-Z)
+      const hlL = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.16, 0.08), headLightMat);
+      hlL.position.set(-wid * 0.34, 0.72, len * 0.52);
+      const hlR = hlL.clone(); hlR.position.x = wid * 0.34;
+      const tlL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.08), tailLightMat);
+      tlL.position.set(-wid * 0.34, 0.72, -len * 0.52);
+      const tlR = tlL.clone(); tlR.position.x = wid * 0.34;
+      g.add(hlL, hlR, tlL, tlR);
+
+      // 4 real rubber tires + alloy rims
+      const wheelZ = kind === 'bus' ? 3.2 : 1.45;
+      [[-wid * 0.48, wheelZ], [wid * 0.48, wheelZ], [-wid * 0.48, -wheelZ], [wid * 0.48, -wheelZ]].forEach(([wx, wz]) => {
+        const tire = new THREE.Mesh(wheelGeo, tireMat);
+        tire.position.set(wx, 0.42, wz);
+        const rim = new THREE.Mesh(wheelRimGeo, wheelRimMat);
+        rim.position.set(wx, 0.42, wz);
+        g.add(tire, rim);
+      });
+
+      return g;
+    }
+
+    const vColors = [0xd4a418, 0x203b66, 0xb82424, 0xd8dee6, 0x22262b, 0x2f694e];
+    const totalVehicles = QUALITY_PRESETS[state.qualityKey].vehicles;
+    for (let i = 0; i < totalVehicles; i++) {
+      const isAve = i % 2 === 0;
+      const dir = rand() > 0.5 ? 1 : -1;
+      const roll = rand();
+      const kind = roll < 0.38 ? 'taxi' : (roll < 0.68 ? 'sedan' : (roll < 0.88 ? 'suv' : 'bus'));
+      const col = kind === 'taxi' ? 0xf2bf1a : (kind === 'bus' ? 0xe6eaf0 : vColors[Math.floor(rand() * vColors.length)]);
+      const mesh = buildVehicleMesh(kind, col);
+
+      let laneCoord, limit;
+      if (isAve) {
+        const aveX = AVENUES_X[Math.floor(rand() * AVENUES_X.length)];
+        laneCoord = aveX + (dir === 1 ? -LANE_OFFSET : LANE_OFFSET);
+        limit = ISLAND_HALF_D - 25;
+        mesh.rotation.y = dir === 1 ? 0 : Math.PI;
+      } else {
+        const stZ = STREETS_Z[Math.floor(rand() * STREETS_Z.length)];
+        laneCoord = stZ + (dir === 1 ? LANE_OFFSET : -LANE_OFFSET);
+        limit = ISLAND_HALF_W - 25;
+        mesh.rotation.y = dir === 1 ? Math.PI / 2 : -Math.PI / 2;
+      }
+      const travelCoord = (rand() * 2 - 1) * limit;
+      if (isAve) mesh.position.set(laneCoord, Y_LEVELS.ROAD + 0.02, travelCoord);
+      else mesh.position.set(travelCoord, Y_LEVELS.ROAD + 0.02, laneCoord);
+
+      cityGroup.add(mesh);
+      vehicles.push({ mesh, isAve, laneCoord, travelCoord, speed: 12 + rand() * 14, dir, limit });
+    }
+
+    // Orbiting Sky Jets with contrail streaks
+    const jets = [];
+    const jetBodyMat = new THREE.MeshStandardMaterial({ color: 0xdce4ed, metalness: 0.72, roughness: 0.25 });
+    const trailMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.32, depthWrite: false });
+    [
+      { radius: 520, alt: 285, speed: 0.14, angle: 0.4, label: 'DELTA-01' },
+      { radius: 660, alt: 340, speed: -0.11, angle: 2.3, label: 'JET-BLUE 4' },
+      { radius: 440, alt: 240, speed: 0.17, angle: 4.1, label: 'AERO-X' }
+    ].forEach(cfg => {
+      const jg = new THREE.Group();
+      const fuse = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 18, 8), jetBodyMat);
+      fuse.rotation.x = Math.PI / 2;
+      const wings = new THREE.Mesh(new THREE.BoxGeometry(20, 0.4, 4.5), jetBodyMat);
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(7, 0.35, 2.5), jetBodyMat);
+      tail.position.z = -7.5;
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.4, 4.2, 3.2), jetBodyMat);
+      fin.position.set(0, 2.1, -7.2);
+      const trail = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 85), trailMat);
+      trail.rotation.x = -Math.PI / 2;
+      trail.position.z = -50;
+      jg.add(fuse, wings, tail, fin, trail);
+      scene.add(jg);
+      jets.push({ group: jg, ...cfg });
     });
-    const suitGoldMat = new THREE.MeshStandardMaterial({
-      map: goldMetalTex, color: 0xeabf46, metalness: 0.88, roughness: 0.20
-    });
-    const suitGunmetalMat = new THREE.MeshStandardMaterial({
-      color: 0x202731, metalness: 0.78, roughness: 0.42
-    });
-    const arcGlowMat = new THREE.MeshBasicMaterial({ color: 0x7cf5ff });
 
     /* =====================================================================
-     * 12. FULL-BODY ARMOR: EXTERNAL XBOT.GLB + PROCEDURAL MARK-X FALLBACK
-     *     Visible in Opening Showcase, 3rd Person (V), AND Looking Down in VR!
+     * 11. ENERGY FLIGHT GATES / RINGS
+     * ===================================================================== */
+    const rings = [];
+    const ringMatActive = new THREE.MeshBasicMaterial({ color: 0x3ef0ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+    const ringMatDone = new THREE.MeshBasicMaterial({ color: 0xffc845, transparent: true, opacity: 0.72, side: THREE.DoubleSide });
+    const ringCoords = [
+      [0, 128, -210],
+      [120, 162, -320],
+      [190, 195, -140],
+      [250, 130, 80],
+      [90, 118, 220],
+      [-130, 148, 170],
+      [-230, 188, -60],
+      [-140, 240, -290],
+      [0, 310, -455]
+    ];
+    ringCoords.forEach(([rx, ry, rz], idx) => {
+      const outer = new THREE.Mesh(new THREE.TorusGeometry(13.5, 0.75, 10, 32), ringMatActive);
+      outer.position.set(rx, ry, rz);
+      outer.rotation.y = idx * 0.45;
+      scene.add(outer);
+      rings.push({
+        pos: new THREE.Vector3(rx, ry, rz),
+        outer,
+        cooldown: 0,
+        label: `GATE-${idx + 1}`
+      });
+    });
+
+    /* =====================================================================
+     * 12. FULL-BODY ARMOR: AUTO-LOADS USER'S REAL ironman.glb OR SCULPTED MARK-X
+     *     Zero fake spheres/cylinders slapped on external models, zero clipping!
      * ===================================================================== */
     const suitRoot = new THREE.Group();
+    const suitVisual = new THREE.Group(); // Child pivot for clean center-of-mass / behind-eye offset
+    suitRoot.add(suitVisual);
     scene.add(suitRoot);
 
     const suitState = {
       externalRoot: null,
       proceduralRoot: null,
+      hasRiggedHead: true,
       bones: {},
+      baseScales: {},
       bootFlames: [],
-      palmFlames: [],
       headBone: null,
       headBaseScale: new THREE.Vector3(1, 1, 1),
-      leftArmRest: null,
-      rightArmRest: null,
-      leftLegRest: null,
-      rightLegRest: null,
       procParts: {}
     };
 
-    // Helper: create a glowing Arc Reactor chest emblem
+    // Helper: sleek beveled Arc Reactor chest emblem (used only on built-in Mark-X armor)
     function createArcReactorMesh(scale = 1) {
       const g = new THREE.Group();
-      const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.068 * scale, 0.072 * scale, 0.022 * scale, 20), suitGoldMat);
-      housing.rotation.x = Math.PI / 2;
-      g.add(housing);
-      const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.046 * scale, 0.008 * scale, 8, 24), suitGunmetalMat);
-      innerRing.position.z = 0.012 * scale;
-      g.add(innerRing);
-      const core = new THREE.Mesh(new THREE.CircleGeometry(0.044 * scale, 20), arcGlowMat);
-      core.position.z = 0.014 * scale;
+      const outerBezel = new THREE.Mesh(new THREE.TorusGeometry(0.062 * scale, 0.011 * scale, 10, 24), suitGoldMat);
+      g.add(outerBezel);
+      const darkRim = new THREE.Mesh(new THREE.CylinderGeometry(0.056 * scale, 0.060 * scale, 0.018 * scale, 24), suitGunmetalMat);
+      darkRim.rotation.x = Math.PI / 2;
+      g.add(darkRim);
+      const core = new THREE.Mesh(new THREE.CircleGeometry(0.044 * scale, 24), arcGlowMat);
+      core.position.z = 0.011 * scale;
       g.add(core);
+      // 10 crisp radial coil ticks for authentic mechanical depth
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2;
+        const tick = new THREE.Mesh(new THREE.BoxGeometry(0.008 * scale, 0.016 * scale, 0.006 * scale), suitGunmetalMat);
+        tick.position.set(Math.cos(a) * 0.036 * scale, Math.sin(a) * 0.036 * scale, 0.013 * scale);
+        tick.rotation.z = a - Math.PI / 2;
+        g.add(tick);
+      }
       return g;
     }
 
@@ -1976,126 +1918,238 @@
       const geo = new THREE.ConeGeometry(radius, len, 12, 1, true);
       geo.rotateX(Math.PI); // Tip points DOWN (-Y)
       geo.translate(0, -len * 0.5, 0);
-      const mesh = new THREE.Mesh(geo, mat);
-      return mesh;
+      return new THREE.Mesh(geo, mat);
     }
 
-    // Build hyper-detailed procedural Mark-X full-body armor (instant availability + offline fallback)
+    // Helper: beveled extruded armor plate aligned front +Z
+    function makeBevelPlate(pts, depth, bevel = 0.012) {
+      const sh = new THREE.Shape();
+      sh.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) sh.lineTo(pts[i][0], pts[i][1]);
+      sh.closePath();
+      const geo = new THREE.ExtrudeGeometry(sh, {
+        depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2
+      });
+      geo.translate(0, 0, -depth * 0.5);
+      return geo;
+    }
+
+    // Build sleek, anatomically tapered Mark-X armor (clean fallback when ironman.glb isn't present yet)
     function buildProceduralFullArmor() {
       const g = new THREE.Group();
       const p = {};
 
-      // Pelvis & Belt
-      const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.19), suitCrimsonMat);
+      // Inner dark titanium undersuit spine & pelvis core
+      const pelvisGeo = makeBevelPlate([[-0.135, -0.07], [0.135, -0.07], [0.11, 0.06], [-0.11, 0.06]], 0.14, 0.016);
+      const pelvis = new THREE.Mesh(pelvisGeo, suitCrimsonMat);
       pelvis.position.set(0, 0.96, 0);
       g.add(pelvis);
-      const belt = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.05, 0.21), suitGoldMat);
-      belt.position.set(0, 1.04, 0.01);
-      g.add(belt);
 
-      // Abdominal segmented plates
-      const abs = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.21, 0.18), suitGunmetalMat);
-      abs.position.set(0, 1.15, 0);
-      g.add(abs);
-      [1.10, 1.17, 1.24].forEach(ay => {
-        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.042, 0.04), suitGoldMat);
-        rib.position.set(0, ay, 0.092);
-        g.add(rib);
+      // Sleek V-tapered codpiece & gold hip segments
+      const beltPlate = new THREE.Mesh(
+        makeBevelPlate([[-0.155, -0.02], [0.155, -0.02], [0.145, 0.032], [-0.145, 0.032]], 0.165, 0.01),
+        suitGoldMat
+      );
+      beltPlate.position.set(0, 1.03, 0.01);
+      g.add(beltPlate);
+
+      // Tapered athletic torso / segmented abs
+      const absCore = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.118, 0.24, 14), suitGunmetalMat);
+      absCore.scale.set(1.06, 1.0, 0.78);
+      absCore.position.set(0, 1.15, 0);
+      g.add(absCore);
+      [
+        { y: 1.08, w: 0.105 },
+        { y: 1.145, w: 0.118 },
+        { y: 1.21, w: 0.130 }
+      ].forEach(r => {
+        const ab = new THREE.Mesh(
+          makeBevelPlate([[-r.w, -0.022], [r.w, -0.022], [r.w * 0.88, 0.022], [-r.w * 0.88, 0.022]], 0.035, 0.008),
+          suitGoldMat
+        );
+        ab.position.set(0, r.y, 0.095);
+        g.add(ab);
       });
 
-      // Sculpted Crimson Chestplate + Gold Collar + Glowing Arc Reactor!
-      const chest = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.27, 0.24), suitCrimsonMat);
-      chest.position.set(0, 1.36, 0.015);
+      // V-Tapered Sculpted Crimson Chest Cuirass + Angled Pectoral Plates
+      const torsoGeo = makeBevelPlate([
+        [-0.125, -0.11], [0.125, -0.11], [0.205, 0.10], [0.145, 0.165], [-0.145, 0.165], [-0.205, 0.10]
+      ], 0.19, 0.022);
+      const chest = new THREE.Mesh(torsoGeo, suitCrimsonMat);
+      chest.position.set(0, 1.355, 0.01);
       g.add(chest);
-      const pecL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 0.05), suitCrimsonMat);
-      pecL.position.set(-0.09, 1.38, 0.13); pecL.rotation.y = 0.12; g.add(pecL);
-      const pecR = pecL.clone(); pecR.position.x = 0.09; pecR.rotation.y = -0.12; g.add(pecR);
 
-      const reactor = createArcReactorMesh(1.0);
-      reactor.position.set(0, 1.38, 0.142);
+      // Left & Right beveled pectorals flanking the Arc Reactor
+      [-1, 1].forEach(side => {
+        const pecGeo = makeBevelPlate([
+          [0, -0.055], [0.115 * side, -0.04], [0.13 * side, 0.06], [0.02 * side, 0.075]
+        ], 0.032, 0.01);
+        const pec = new THREE.Mesh(pecGeo, suitCrimsonMat);
+        pec.position.set(side * 0.025, 1.39, 0.118);
+        pec.rotation.y = -side * 0.16;
+        g.add(pec);
+      });
+
+      // Angled gold collarbone ribs
+      [-1, 1].forEach(side => {
+        const clav = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.026, 0.055), suitGoldMat);
+        clav.position.set(side * 0.125, 1.49, 0.07);
+        clav.rotation.set(0.18, -side * 0.25, -side * 0.28);
+        g.add(clav);
+      });
+
+      // Recessed glowing Arc Reactor
+      const reactor = createArcReactorMesh(0.95);
+      reactor.position.set(0, 1.385, 0.138);
       g.add(reactor);
 
-      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.022, 8, 18), suitGoldMat);
-      collar.rotation.x = Math.PI / 2;
-      collar.position.set(0, 1.50, 0.01);
-      g.add(collar);
+      // Flared dorsal back armor & dual micro-flap thrusters
+      const backPlate = new THREE.Mesh(
+        makeBevelPlate([[-0.11, -0.11], [0.11, -0.11], [0.16, 0.11], [-0.16, 0.11]], 0.05, 0.012),
+        suitCrimsonMat
+      );
+      backPlate.position.set(0, 1.36, -0.105);
+      g.add(backPlate);
 
-      // Head & Helmet Group (HIDDEN in 1st-person so eyes never clip!)
+      // Contoured Neck & Iconic Helmet (HIDDEN in 1st-person so camera NEVER clips inside!)
       const headGroup = new THREE.Group();
-      headGroup.position.set(0, 1.63, 0.015);
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.118, 18, 16), suitCrimsonMat);
-      dome.scale.set(0.92, 1.12, 1.0);
-      headGroup.add(dome);
-      const faceplate = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.175, 0.075), suitGoldMat);
-      faceplate.position.set(0, -0.01, 0.078);
+      headGroup.position.set(0, 1.635, 0.015);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.072, 0.09, 12), suitGunmetalMat);
+      neck.position.set(0, -0.11, -0.01);
+      headGroup.add(neck);
+
+      const helmetDome = new THREE.Mesh(new THREE.SphereGeometry(0.116, 20, 16), suitCrimsonMat);
+      helmetDome.scale.set(0.90, 1.12, 1.04);
+      headGroup.add(helmetDome);
+
+      const faceGeo = makeBevelPlate([
+        [-0.048, -0.098], [0.048, -0.098], [0.074, -0.02], [0.070, 0.078],
+        [0.026, 0.092], [0, 0.068], [-0.026, 0.092], [-0.070, 0.078], [-0.074, -0.02]
+      ], 0.042, 0.012);
+      const faceplate = new THREE.Mesh(faceGeo, suitGoldMat);
+      faceplate.position.set(0, -0.008, 0.088);
       headGroup.add(faceplate);
-      const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.015, 0.02), arcGlowMat);
-      eyeL.position.set(-0.036, 0.022, 0.115); headGroup.add(eyeL);
-      const eyeR = eyeL.clone(); eyeR.position.x = 0.036; headGroup.add(eyeR);
+
+      // Crimson chin guard accent
+      const chin = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.024, 0.028), suitCrimsonMat);
+      chin.position.set(0, -0.096, 0.110);
+      headGroup.add(chin);
+
+      // Angled fierce glowing eye slits
+      [-1, 1].forEach(side => {
+        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.012, 0.014), arcGlowMat);
+        eye.position.set(side * 0.036, 0.022, 0.123);
+        eye.rotation.z = side * 0.16;
+        eye.rotation.y = side * 0.18;
+        headGroup.add(eye);
+        const ear = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.022, 14), suitGoldMat);
+        ear.rotation.z = Math.PI / 2;
+        ear.position.set(side * 0.105, -0.005, 0.01);
+        headGroup.add(ear);
+      });
       g.add(headGroup);
       p.headGroup = headGroup;
 
-      // Shoulders & Arms (hidden in VR 1st-person because tracked gauntlets replace them!)
+      // Tapered Sculpted Arms & Layered Pauldrons (HIDDEN in 1st-person where VR gauntlets take over!)
       const armsGroup = new THREE.Group();
+      const bicepProfile = [new THREE.Vector2(0.046, 0), new THREE.Vector2(0.056, 0.12), new THREE.Vector2(0.052, 0.28)];
+      const forearmProfile = [new THREE.Vector2(0.036, 0), new THREE.Vector2(0.054, 0.20), new THREE.Vector2(0.046, 0.28)];
+      const bicepGeo = new THREE.LatheGeometry(bicepProfile, 12);
+      const faGeo = new THREE.LatheGeometry(forearmProfile, 12);
+
       [-1, 1].forEach(side => {
-        const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), suitCrimsonMat);
-        pauldron.scale.set(1.0, 0.9, 1.15);
-        pauldron.position.set(side * 0.24, 1.44, 0);
-        armsGroup.add(pauldron);
-        const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.05, 0.29, 10), suitGoldMat);
-        upperArm.position.set(side * 0.26, 1.27, 0);
-        upperArm.rotation.z = side * 0.12;
-        armsGroup.add(upperArm);
-        const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.044, 0.28, 10), suitCrimsonMat);
-        forearm.position.set(side * 0.29, 1.00, 0.02);
-        forearm.rotation.z = side * 0.08;
-        armsGroup.add(forearm);
-        const hand = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.10, 0.042), suitCrimsonMat);
-        hand.position.set(side * 0.30, 0.84, 0.025);
-        armsGroup.add(hand);
-        const palmGlow = new THREE.Mesh(new THREE.CircleGeometry(0.024, 12), arcGlowMat);
-        palmGlow.rotation.x = Math.PI / 2;
-        palmGlow.position.set(side * 0.30, 0.788, 0.025);
-        armsGroup.add(palmGlow);
+        const shoulder = new THREE.Group();
+        shoulder.position.set(side * 0.235, 1.44, 0.0);
+        const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.088, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.65), suitCrimsonMat);
+        pauldron.rotation.z = -side * 0.65;
+        pauldron.scale.set(1.05, 1.0, 1.2);
+        shoulder.add(pauldron);
+        const pTrim = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.008, 8, 18), suitGoldMat);
+        pTrim.position.set(side * 0.025, -0.02, 0);
+        pTrim.rotation.set(Math.PI / 2, 0, -side * 0.55);
+        shoulder.add(pTrim);
+
+        const bicep = new THREE.Mesh(bicepGeo, suitGoldMat);
+        bicep.position.set(side * 0.025, -0.31, 0);
+        bicep.rotation.z = side * 0.14;
+        shoulder.add(bicep);
+
+        const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.046, 10, 8), suitGunmetalMat);
+        elbow.position.set(side * 0.058, -0.32, 0);
+        shoulder.add(elbow);
+
+        const forearm = new THREE.Mesh(faGeo, suitCrimsonMat);
+        forearm.position.set(side * 0.082, -0.59, 0.03);
+        forearm.rotation.set(-0.12, 0, side * 0.08);
+        shoulder.add(forearm);
+
+        const hand = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.095, 0.034), suitCrimsonMat);
+        hand.position.set(side * 0.098, -0.64, 0.048);
+        shoulder.add(hand);
+
+        armsGroup.add(shoulder);
       });
       g.add(armsGroup);
       p.armsGroup = armsGroup;
 
-      // Legs, Knees & Armored Rocket Boots with Glowing Foot Thrusters!
+      // Tapered Contoured Thighs, Hex Knees, Sculpted Calves & Flared Rocket Boots!
+      const thighGeo = new THREE.LatheGeometry([
+        new THREE.Vector2(0.062, -0.42),
+        new THREE.Vector2(0.080, -0.22),
+        new THREE.Vector2(0.092, -0.04),
+        new THREE.Vector2(0.072, 0.0)
+      ], 14);
+      const calfGeo = new THREE.LatheGeometry([
+        new THREE.Vector2(0.050, -0.40),
+        new THREE.Vector2(0.060, -0.26),
+        new THREE.Vector2(0.074, -0.10),
+        new THREE.Vector2(0.058, 0.0)
+      ], 14);
+
       p.legs = [];
       [-1, 1].forEach(side => {
         const legPivot = new THREE.Group();
-        legPivot.position.set(side * 0.105, 0.91, 0);
-        const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.068, 0.42, 12), suitGoldMat);
-        thigh.position.set(0, -0.21, 0);
-        legPivot.add(thigh);
-        const thighPlate = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.32, 0.06), suitCrimsonMat);
-        thighPlate.position.set(side * 0.03, -0.20, 0.055);
-        legPivot.add(thighPlate);
+        legPivot.position.set(side * 0.108, 0.90, 0);
 
-        const knee = new THREE.Mesh(new THREE.SphereGeometry(0.064, 10, 8), suitCrimsonMat);
-        knee.position.set(0, -0.43, 0.03);
+        const thigh = new THREE.Mesh(thighGeo, suitGoldMat);
+        legPivot.add(thigh);
+        const outerArmor = new THREE.Mesh(
+          makeBevelPlate([[-0.036, -0.17], [0.036, -0.17], [0.048, 0.14], [-0.048, 0.14]], 0.035, 0.01),
+          suitCrimsonMat
+        );
+        outerArmor.position.set(side * 0.032, -0.20, 0.056);
+        outerArmor.rotation.y = side * 0.25;
+        legPivot.add(outerArmor);
+
+        const knee = new THREE.Mesh(
+          makeBevelPlate([[-0.038, -0.042], [0.038, -0.042], [0.052, 0.01], [0.032, 0.052], [-0.032, 0.052], [-0.052, 0.01]], 0.038, 0.01),
+          suitCrimsonMat
+        );
+        knee.position.set(0, -0.42, 0.055);
         legPivot.add(knee);
 
-        const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.054, 0.41, 12), suitCrimsonMat);
-        shin.position.set(0, -0.64, 0);
-        legPivot.add(shin);
+        const calf = new THREE.Mesh(calfGeo, suitCrimsonMat);
+        calf.position.set(0, -0.43, -0.005);
+        legPivot.add(calf);
 
-        const boot = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.095, 0.24), suitCrimsonMat);
-        boot.position.set(0, -0.87, 0.055);
-        legPivot.add(boot);
-        const bootToe = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.055, 0.09), suitGoldMat);
-        bootToe.position.set(0, -0.88, 0.16);
+        // Sleek Armored Rocket Boot
+        const bootUpper = new THREE.Mesh(
+          makeBevelPlate([[-0.052, 0], [0.052, 0], [0.046, 0.088], [-0.046, 0.088]], 0.19, 0.012),
+          suitCrimsonMat
+        );
+        bootUpper.position.set(0, -0.90, 0.05);
+        legPivot.add(bootUpper);
+        const bootToe = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.046, 0.085), suitGoldMat);
+        bootToe.position.set(0, -0.875, 0.165);
         legPivot.add(bootToe);
 
-        // Glowing boot sole repulsor + animated flame cone!
-        const soleGlow = new THREE.Mesh(new THREE.CircleGeometry(0.044, 14), arcGlowMat);
+        const soleGlow = new THREE.Mesh(new THREE.CircleGeometry(0.044, 16), arcGlowMat);
         soleGlow.rotation.x = Math.PI / 2;
-        soleGlow.position.set(0, -0.922, 0.03);
+        soleGlow.position.set(0, -0.916, 0.035);
         legPivot.add(soleGlow);
 
-        const flame = createThrusterFlame(0.052, 0.55);
-        flame.position.set(0, -0.92, 0.03);
+        const flame = createThrusterFlame(0.050, 0.56);
+        flame.position.set(0, -0.916, 0.035);
         legPivot.add(flame);
         suitState.bootFlames.push(flame);
 
@@ -2105,11 +2159,11 @@
 
       suitState.proceduralRoot = g;
       suitState.procParts = p;
-      suitRoot.add(g);
+      suitVisual.add(g);
     }
     buildProceduralFullArmor();
 
-    // Find bone robustly across Mixamo / generic GLB prefixes
+    // Find bone robustly across Mixamo / Blender / Sketchfab GLB prefixes
     function findBone(root, targetSuffix) {
       let found = null;
       const low = targetSuffix.toLowerCase();
@@ -2117,124 +2171,83 @@
         if (found) return;
         if (obj.isBone || obj.type === 'Bone') {
           const n = obj.name.toLowerCase();
-          if (n.endsWith(low) || n.includes(':' + low) || n.includes('mixamorig' + low)) found = obj;
+          if (n === low || n.endsWith(low) || n.includes(':' + low) || n.includes('mixamorig' + low)) found = obj;
         }
       });
       return found;
     }
 
-    // Re-skin loaded GLB character into Mark-X Crimson & Gold + Attach Arc Reactor & Thrusters!
+    // Load user's REAL Iron Man .glb cleanly: PRESERVE ORIGINAL TEXTURES, NO fake spheres/cylinders!
     function applyArmorToExternalGLB(gltfScene, sourceLabel) {
       if (suitState.externalRoot) {
-        suitRoot.remove(suitState.externalRoot);
+        suitVisual.remove(suitState.externalRoot);
         suitState.externalRoot = null;
       }
 
-      // Normalize scale cleanly to ~1.78m tall, feet at y = 0, facing +Z
+      // Normalize height cleanly to 1.78m, centered horizontally at X=0/Z=0, feet on y=0
       const box = new THREE.Box3().setFromObject(gltfScene);
       const size = new THREE.Vector3();
       box.getSize(size);
       const targetH = 1.78;
       const sc = size.y > 0.01 ? targetH / size.y : 1.0;
       gltfScene.scale.setScalar(sc);
+
+      gltfScene.updateMatrixWorld(true);
       const box2 = new THREE.Box3().setFromObject(gltfScene);
+      const center = new THREE.Vector3();
+      box2.getCenter(center);
+      gltfScene.position.x -= center.x;
+      gltfScene.position.z -= center.z;
       gltfScene.position.y -= box2.min.y;
 
-      // Apply Candy-Crimson / Gold / Gunmetal PBR materials cleanly
+      // Preserve ALL original GLB textures & PBR materials untouched!
       gltfScene.traverse(obj => {
         if (obj.isMesh) {
-          const nm = (obj.name || '').toLowerCase();
-          if (nm.includes('joint')) {
-            obj.material = suitGunmetalMat;
-          } else if (nm.includes('surface') || nm.includes('body') || nm.includes('armor')) {
-            obj.material = suitCrimsonMat;
-          } else {
-            // Preserve custom user GLB textures if already provided!
-            if (!obj.material || !obj.material.map) obj.material = suitCrimsonMat;
-          }
+          if (!obj.material) obj.material = suitCrimsonMat;
           obj.frustumCulled = false;
         }
       });
 
-      // Cache skeleton bones for flight pose + first-person head hiding!
-      suitState.headBone = findBone(gltfScene, 'Head');
-      if (suitState.headBone) suitState.headBaseScale.copy(suitState.headBone.scale);
-
-      const spine2 = findBone(gltfScene, 'Spine2') || findBone(gltfScene, 'Spine1') || findBone(gltfScene, 'Chest');
-      const lFoot = findBone(gltfScene, 'LeftFoot');
-      const rFoot = findBone(gltfScene, 'RightFoot');
-      const lLeg = findBone(gltfScene, 'LeftUpLeg');
-      const rLeg = findBone(gltfScene, 'RightUpLeg');
+      // Cache optional skeleton bones (works cleanly even if GLB is unrigged static!)
+      const headBone = findBone(gltfScene, 'Head');
       const lArm = findBone(gltfScene, 'LeftArm');
       const rArm = findBone(gltfScene, 'RightArm');
-      suitState.bones = { spine2, lFoot, rFoot, lLeg, rLeg, lArm, rArm };
+      const lLeg = findBone(gltfScene, 'LeftUpLeg');
+      const rLeg = findBone(gltfScene, 'RightUpLeg');
 
-      // Attach Arc Reactor + Gold Chest Plate directly onto Spine2 bone
-      if (spine2) {
-        const chestReactor = createArcReactorMesh(1.15);
-        // Xbot bone local scale is ~100x inside FBX->GLB export, compensate!
-        const boneWS = new THREE.Vector3();
-        spine2.getWorldScale(boneWS);
-        const inv = boneWS.y > 0.001 ? 1.0 / boneWS.y : 1.0;
-        chestReactor.scale.setScalar(inv * 0.95);
-        chestReactor.position.set(0, 0.14 * inv, 0.145 * inv);
-        spine2.add(chestReactor);
-      }
-
-      // Attach Gold Shoulder Pauldrons onto arms
-      [lArm, rArm].forEach((b, idx) => {
-        if (!b) return;
-        const bws = new THREE.Vector3(); b.getWorldScale(bws);
-        const inv = bws.y > 0.001 ? 1.0 / bws.y : 1.0;
-        const pld = new THREE.Mesh(new THREE.SphereGeometry(0.088, 12, 10), suitGoldMat);
-        pld.scale.setScalar(inv);
-        b.add(pld);
-      });
-
-      // Attach Foot Jet Thruster Glows onto boots!
-      [lFoot, rFoot].forEach(b => {
-        if (!b) return;
-        const bws = new THREE.Vector3(); b.getWorldScale(bws);
-        const inv = bws.y > 0.001 ? 1.0 / bws.y : 1.0;
-        const flame = createThrusterFlame(0.055, 0.58);
-        flame.scale.setScalar(inv);
-        flame.position.set(0, -0.05 * inv, 0);
-        b.add(flame);
-        suitState.bootFlames.push(flame);
-      });
-
-      // Natural relaxed arms-at-sides pose (Xbot loads in T-Pose!)
-      if (lArm) lArm.rotation.z = -1.12;
-      if (rArm) rArm.rotation.z = 1.12;
+      suitState.headBone = headBone;
+      suitState.hasRiggedHead = Boolean(headBone);
+      suitState.bones = { lArm, rArm, lLeg, rLeg };
+      suitState.baseScales = {
+        head: headBone ? headBone.scale.clone() : null,
+        lArm: lArm ? lArm.scale.clone() : null,
+        rArm: rArm ? rArm.scale.clone() : null
+      };
+      if (headBone) suitState.headBaseScale.copy(headBone.scale);
 
       suitState.externalRoot = gltfScene;
-      suitRoot.add(gltfScene);
+      suitVisual.add(gltfScene);
       if (suitState.proceduralRoot) suitState.proceduralRoot.visible = false;
       state.usingExternalModel = true;
 
       document.getElementById('armorStatusText').textContent = `MODEL: ${sourceLabel}`;
       document.getElementById('menuArmorBadge').textContent = sourceLabel;
-      showToast(`3D Zırh Yüklendi: ${sourceLabel} ✓`, 3200);
+      showToast(`Gerçek 3D Model Yüklendi: ${sourceLabel} ✓`, 3200);
     }
 
-    // Attempt auto-load of external Xbot.glb via matching GLTFLoader
+    // Silently check repo for ./ironman.glb or ./assets/models/ironman.glb
     function loadExternalCharacter(urls, idx = 0) {
-      if (typeof THREE.GLTFLoader !== 'function') {
-        document.getElementById('armorStatusText').textContent = 'ZIRH: MARK-X LOCAL';
-        return;
-      }
-      if (idx >= urls.length) {
-        document.getElementById('armorStatusText').textContent = 'ZIRH: MARK-X LOCAL';
-        showToast('Dış model alınamadı — Yerleşik Mark-X Zırh devrede', 3000);
+      if (typeof THREE.GLTFLoader !== 'function' || idx >= urls.length) {
+        document.getElementById('armorStatusText').textContent = 'ZIRH: MARK-X (ironman.glb eklenmedi)';
         return;
       }
       try {
         const loader = new THREE.GLTFLoader();
-        loader.setCrossOrigin('anonymous');
         loader.load(
           urls[idx],
           (gltf) => {
-            applyArmorToExternalGLB(gltf.scene, 'XBOT.GLB // MARK-X');
+            const name = urls[idx].split('/').pop().toUpperCase();
+            applyArmorToExternalGLB(gltf.scene, name);
           },
           undefined,
           () => loadExternalCharacter(urls, idx + 1)
@@ -2414,14 +2427,15 @@
 
       // Forearm connects smoothly from wrist (origin 0) toward elbow (+Z)
       handObj.forearmGrp.position.copy(wristLocal);
-      handObj.forearmGrp.lookAt(_v3.clone().applyMatrix4(playerRig.matrixWorld));
-      // Wait: lookAt aims +Z directly at target in Three.js for objects whose front is +Z!
+      _v5.copy(_v3).applyMatrix4(playerRig.matrixWorld);
+      handObj.forearmGrp.lookAt(_v5);
       const faDist = wristLocal.distanceTo(_v3);
       handObj.forearmGrp.scale.set(1, 1, Math.max(0.55, Math.min(1.45, faDist / 0.27)));
 
       // Upper arm connects from elbow toward shoulder (+Z)
       handObj.upperArmGrp.position.copy(_v3);
-      handObj.upperArmGrp.lookAt(shoulderLocal.clone().applyMatrix4(playerRig.matrixWorld));
+      _v5.copy(shoulderLocal).applyMatrix4(playerRig.matrixWorld);
+      handObj.upperArmGrp.lookAt(_v5);
       const uaDist = _v3.distanceTo(shoulderLocal);
       handObj.upperArmGrp.scale.set(1, 1, Math.max(0.55, Math.min(1.45, uaDist / 0.28)));
     }
@@ -3043,22 +3057,27 @@
     }
 
     function updateFullBodySuit(dt, isVR) {
-      // Decide visibility of head & arms depending on camera perspective!
-      const showFP = (!isVR && state.thirdPerson) || (state.mode === 'menu');
-      const showBody = showFP || state.showBodyFP;
-      suitRoot.visible = showBody;
+      const isMenu = (state.mode === 'menu');
+      const isThird = (!isVR && state.thirdPerson);
+      const showFPBody = state.showBodyFP && (!suitState.externalRoot || suitState.hasRiggedHead);
+      suitRoot.visible = isMenu || isThird || showFPBody;
 
-      if (state.mode === 'menu') {
-        // Heroic hovering showcase pose centered right next to menu card!
+      if (isMenu) {
+        // Heroic hovering showcase pose centered neatly right of menu panel!
+        suitVisual.position.set(0, 0, 0);
         suitRoot.position.set(1.05, 117.15 + Math.sin(state.elapsed * 1.8) * 0.06, -110);
-        suitRoot.rotation.set(0.06, -0.35 + Math.sin(state.elapsed * 0.6) * 0.12, 0);
-        if (suitState.headBone) suitState.headBone.scale.copy(suitState.headBaseScale);
-        if (suitState.bones.lArm) suitState.bones.lArm.rotation.z = -1.08;
-        if (suitState.bones.rArm) suitState.bones.rArm.rotation.z = 1.08;
-        if (suitState.bones.lLeg) suitState.bones.lLeg.rotation.x = 0.08;
-        if (suitState.bones.rLeg) suitState.bones.rLeg.rotation.x = -0.06;
+        suitRoot.rotation.order = 'YXZ';
+        suitRoot.rotation.set(0.04, -0.35 + Math.sin(state.elapsed * 0.6) * 0.12, 0);
+
+        if (suitState.headBone && suitState.baseScales.head) suitState.headBone.scale.copy(suitState.baseScales.head);
+        if (suitState.bones.lArm && suitState.baseScales.lArm) suitState.bones.lArm.scale.copy(suitState.baseScales.lArm);
+        if (suitState.bones.rArm && suitState.baseScales.rArm) suitState.bones.rArm.scale.copy(suitState.baseScales.rArm);
         if (suitState.procParts.headGroup) suitState.procParts.headGroup.visible = true;
         if (suitState.procParts.armsGroup) suitState.procParts.armsGroup.visible = true;
+        if (suitState.procParts.legs) {
+          suitState.procParts.legs[0].rotation.x = 0.06;
+          suitState.procParts.legs[1].rotation.x = -0.05;
+        }
         suitState.bootFlames.forEach(f => {
           f.scale.set(0.95, 0.72 + Math.sin(state.elapsed * 26) * 0.14, 0.95);
           f.material.opacity = 0.68;
@@ -3066,40 +3085,65 @@
         return;
       }
 
-      // Flight positioning: anchored under the camera/player head so looking down shows chest + Arc Reactor + boots!
-      const headW = camera.getWorldPosition(_v1);
-      const bodyYaw = isVR ? Math.atan2(-_v4.x, -_v4.z) : state.yaw;
-      camera.getWorldDirection(_v4);
-      const backShift = showFP ? 0.0 : -0.10;
-      const fx = -Math.sin(bodyYaw), fz = -Math.cos(bodyYaw);
+      if (isVR || !isThird) {
+        // ---- 1ST-PERSON VIEW: LOCKED BEHIND & BELOW EYES (ZERO TELEPORT / ZERO CLIP!) ----
+        // Always refresh world matrices FIRST so camera.getWorldPosition is current-frame exact!
+        camera.getWorldPosition(_v1);
+        camera.getWorldQuaternion(_q1);
 
-      if (isVR || !state.thirdPerson) {
-        // First-Person View: Offset slightly behind eyes so chest & Arc Reactor are crystal clear when looking down!
-        suitRoot.position.set(headW.x + fx * backShift, headW.y - 1.56, headW.z + fz * backShift);
+        // Gimbal-free bodyYaw derived from horizontal RIGHT vector crossed with world UP!
+        // Looking straight DOWN at your Arc Reactor or boots NEVER flips/teleports the suit!
+        _v2.set(1, 0, 0).applyQuaternion(_q1);
+        _v2.y = 0;
+        if (_v2.lengthSq() > 0.001) {
+          _v2.normalize();
+          _v3.set(0, 1, 0).cross(_v2).normalize();
+          const targetYaw = Math.atan2(-_v3.x, -_v3.z);
+          let diff = targetYaw - state.bodyYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          state.bodyYaw += diff * Math.min(1, dt * (isVR ? 8.0 : 20.0));
+        }
+
+        const fx = -Math.sin(state.bodyYaw), fz = -Math.cos(state.bodyYaw);
+        // Anchor suit strictly BEHIND the eye plane (0.24m) and upright — chest NEVER tilts into your face!
+        suitVisual.position.set(0, 0, 0);
+        suitRoot.position.set(_v1.x - fx * 0.24, _v1.y - 1.58, _v1.z - fz * 0.24);
         suitRoot.rotation.order = 'YXZ';
-        // Slight forward flight lean proportional to speed!
-        const lean = Math.min(0.45, state.speed * 0.008);
-        suitRoot.rotation.set(lean, bodyYaw + Math.PI, state.bank * 0.35);
+        suitRoot.rotation.set(0, state.bodyYaw + Math.PI, 0);
 
-        // Hide HEAD bone/group in 1st-person so camera NEVER clips inside the helmet!
+        // Hide HEAD & torso-arms cleanly so eyes never clip inside helmet and tracked gauntlets take over
         if (suitState.headBone) suitState.headBone.scale.set(0.0001, 0.0001, 0.0001);
+        if (suitState.bones.lArm) suitState.bones.lArm.scale.set(0.0001, 0.0001, 0.0001);
+        if (suitState.bones.rArm) suitState.bones.rArm.scale.set(0.0001, 0.0001, 0.0001);
         if (suitState.procParts.headGroup) suitState.procParts.headGroup.visible = false;
-        // Hide torso-attached arms in 1st-person so dedicated wrist-isolated gauntlets shine!
         if (suitState.procParts.armsGroup) suitState.procParts.armsGroup.visible = false;
-        if (suitState.bones.lArm) suitState.bones.lArm.scale.set(0.001, 0.001, 0.001);
-        if (suitState.bones.rArm) suitState.bones.rArm.scale.set(0.001, 0.001, 0.001);
+
+        // Trail ONLY the legs smoothly backward (+X rot bends -Y feet toward -Z behind you!)
+        const legTrail = Math.min(0.85, state.speed * 0.011 + state.sonicActive * 0.35);
+        if (suitState.procParts.legs) {
+          suitState.procParts.legs[0].rotation.x = legTrail;
+          suitState.procParts.legs[1].rotation.x = legTrail * 0.88;
+        }
+        if (suitState.bones.lLeg) suitState.bones.lLeg.rotation.x = legTrail * 0.7;
+        if (suitState.bones.rLeg) suitState.bones.rLeg.rotation.x = legTrail * 0.6;
       } else {
-        // Third-Person Chase View (V key): Show COMPLETE gleaming Mark-X external model!
-        suitRoot.position.set(state.pos.x, state.pos.y - 1.48, state.pos.z);
+        // ---- 3RD-PERSON CHASE VIEW (V): CENTER-OF-MASS HORIZONTAL IRON MAN POSE ----
+        suitRoot.position.copy(state.pos);
+        suitVisual.position.set(0, -1.24, 0); // Pivot around chest/center-of-mass!
         suitRoot.rotation.order = 'YXZ';
-        const lean = Math.min(1.05, state.speed * 0.015 + state.sonicActive * 0.35);
+        const lean = Math.min(1.18, state.speed * 0.016 + state.sonicActive * 0.42);
         suitRoot.rotation.set(lean, state.yaw + Math.PI, state.bank * 0.55);
 
-        if (suitState.headBone) suitState.headBone.scale.copy(suitState.headBaseScale);
+        if (suitState.headBone && suitState.baseScales.head) suitState.headBone.scale.copy(suitState.baseScales.head);
+        if (suitState.bones.lArm && suitState.baseScales.lArm) suitState.bones.lArm.scale.copy(suitState.baseScales.lArm);
+        if (suitState.bones.rArm && suitState.baseScales.rArm) suitState.bones.rArm.scale.copy(suitState.baseScales.rArm);
         if (suitState.procParts.headGroup) suitState.procParts.headGroup.visible = true;
         if (suitState.procParts.armsGroup) suitState.procParts.armsGroup.visible = true;
-        if (suitState.bones.lArm) { suitState.bones.lArm.scale.set(1, 1, 1); suitState.bones.lArm.rotation.z = -1.25; }
-        if (suitState.bones.rArm) { suitState.bones.rArm.scale.set(1, 1, 1); suitState.bones.rArm.rotation.z = 1.25; }
+        if (suitState.procParts.legs) {
+          suitState.procParts.legs[0].rotation.x = 0.08;
+          suitState.procParts.legs[1].rotation.x = 0.02;
+        }
       }
 
       // Dynamic boot thruster glow scaling with lift & Sonic Boost!
@@ -3126,8 +3170,10 @@
         const cy = target.y + Math.sin(state.menuOrbitPitch) * state.menuOrbitDist;
         const cz = target.z + Math.cos(state.menuOrbitYaw) * Math.cos(state.menuOrbitPitch) * state.menuOrbitDist;
         playerRig.position.set(0, 0, 0);
+        playerRig.rotation.set(0, 0, 0);
         camera.position.set(cx, cy, cz);
         camera.lookAt(target);
+        playerRig.updateMatrixWorld(true);
         updateFullBodySuit(dt, false);
         AudioEngine.update(0, 0, false);
         return;
@@ -3139,8 +3185,11 @@
       if (isVR) {
         // ---- WEBXR TOUCH PLUS WRIST-ISOLATED FLIGHT PHYSICS ----
         vrArmsRoot.visible = true;
+        playerRig.updateMatrixWorld(true);
         const headLocal = camera.position;
-        const headYaw = Math.atan2(-Math.sin(camera.rotation.y), -Math.cos(camera.rotation.y));
+        // Gimbal-free local head yaw from camera.quaternion (never Euler rotation.y!)
+        _v2.set(1, 0, 0).applyQuaternion(camera.quaternion);
+        const headYaw = Math.atan2(_v2.z, _v2.x) * -1;
         const sinH = Math.sin(headYaw), cosH = Math.cos(headYaw);
 
         let totalThrust = 0;
@@ -3296,24 +3345,6 @@
           h.flame.material.opacity = state.leftThrust * 0.82;
           updateArmIK(h, sLoc, wLoc);
         });
-
-        // Position Camera inside Rig (1st-Person or 3rd-Person Chase!)
-        playerRig.rotation.set(0, 0, 0);
-        if (state.thirdPerson) {
-          const chaseDist = 5.4 + state.sonicActive * 1.6;
-          camera.position.set(
-            state.pos.x - fx * chaseDist,
-            state.pos.y + 1.35 - Math.sin(state.pitch) * 1.8,
-            state.pos.z - fz * chaseDist
-          );
-          camera.lookAt(state.pos.x + fx * 12, state.pos.y + state.pitch * 6, state.pos.z + fz * 12);
-          playerRig.position.set(0, 0, 0);
-        } else {
-          playerRig.position.copy(state.pos);
-          camera.position.set(0, 0, 0);
-          _e1.set(state.pitch, state.yaw, state.bank * 0.35, 'YXZ');
-          camera.quaternion.setFromEuler(_e1);
-        }
       }
 
       // Integrate velocity with smooth aerodynamic drag & soft rise speed cap (12.5 m/s!)
@@ -3347,7 +3378,30 @@
       if (Math.abs(state.pos.x) > maxX) state.pos.x = Math.sign(state.pos.x) * maxX;
       if (Math.abs(state.pos.z) > maxZ) state.pos.z = Math.sign(state.pos.z) * maxZ;
 
-      if (isVR) playerRig.position.copy(state.pos);
+      // Apply rig & camera transforms FIRST, THEN updateMatrixWorld so armor & IK never lag 1 frame!
+      if (isVR) {
+        playerRig.position.copy(state.pos);
+        playerRig.rotation.y = state.yaw;
+      } else {
+        const fx = -Math.sin(state.yaw), fz = -Math.cos(state.yaw);
+        playerRig.rotation.set(0, 0, 0);
+        if (state.thirdPerson) {
+          const chaseDist = 5.4 + state.sonicActive * 1.6;
+          playerRig.position.set(0, 0, 0);
+          camera.position.set(
+            state.pos.x - fx * chaseDist,
+            state.pos.y + 1.35 - Math.sin(state.pitch) * 1.8,
+            state.pos.z - fz * chaseDist
+          );
+          camera.lookAt(state.pos.x + fx * 12, state.pos.y + state.pitch * 6, state.pos.z + fz * 12);
+        } else {
+          playerRig.position.copy(state.pos);
+          camera.position.set(0, 0, 0);
+          _e1.set(state.pitch, state.yaw, state.bank * 0.35, 'YXZ');
+          camera.quaternion.setFromEuler(_e1);
+        }
+      }
+      playerRig.updateMatrixWorld(true);
 
       state.speed = state.vel.length();
       state.verticalSpeed = state.vel.y;
