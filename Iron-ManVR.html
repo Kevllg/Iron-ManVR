@@ -1,0 +1,2557 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>MARK-X // NYC — WebXR Flight Simulator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Orbitron:wght@500;700;900&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #030712;
+      font-family: 'Inter', sans-serif; color: #f1f5f9;
+    }
+    .font-hud { font-family: 'Orbitron', sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+
+    .glass-panel {
+      background: linear-gradient(145deg, rgba(6, 15, 29, 0.84), rgba(3, 8, 18, 0.92));
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(94, 238, 255, 0.28);
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+    .btn-vr {
+      background: linear-gradient(135deg, #b91c1c, #991b1b 52%, #b45309);
+      border: 1px solid rgba(255, 179, 71, 0.72);
+      box-shadow: 0 10px 28px rgba(185, 28, 28, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      transition: transform 0.14s ease, filter 0.14s ease;
+    }
+    .btn-vr:hover { transform: translateY(-1px); filter: brightness(1.12); }
+    .btn-vr:active { transform: translateY(0); }
+
+    .btn-desktop {
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      border: 1px solid rgba(94, 238, 255, 0.68);
+      box-shadow: 0 10px 28px rgba(2, 132, 199, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      transition: transform 0.14s ease, filter 0.14s ease;
+    }
+    .btn-desktop:hover { transform: translateY(-1px); filter: brightness(1.12); }
+    .btn-desktop:active { transform: translateY(0); }
+
+    .chip {
+      border: 1px solid rgba(100, 116, 139, 0.55);
+      background: rgba(15, 23, 42, 0.72);
+      color: #cbd5e1;
+      transition: all 0.14s ease;
+    }
+    .chip:hover { border-color: rgba(94, 238, 255, 0.65); color: #f8fafc; }
+    .chip-active {
+      background: rgba(94, 238, 255, 0.18) !important;
+      border-color: #5eeeff !important;
+      color: #ffffff !important;
+      box-shadow: 0 0 14px rgba(94, 238, 255, 0.28);
+    }
+    .chip-amber-active {
+      background: rgba(255, 179, 71, 0.2) !important;
+      border-color: #ffb347 !important;
+      color: #fff7ed !important;
+    }
+    .drop-slot.drag-over {
+      border-color: #5eeeff !important;
+      background: rgba(94, 238, 255, 0.16) !important;
+    }
+    .subtle-scroll::-webkit-scrollbar { width: 6px; }
+    .subtle-scroll::-webkit-scrollbar-thumb { background: rgba(94, 238, 255, 0.42); border-radius: 999px; }
+  </style>
+
+  <!-- Tek ve temiz Three.js v0.170.0 Import Map -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <!-- WebGL / WebXR Canvas Konteyneri -->
+  <div id="scene-container" class="fixed inset-0 w-full h-full"></div>
+
+  <!-- Opsiyonel İç Kask Vizör Çerçevesi (Masaüstü/H Tuşu) -->
+  <div id="helmet-rim" class="fixed inset-0 pointer-events-none z-10 hidden" style="box-shadow: inset 0 0 110px 30px rgba(2, 8, 20, 0.72), inset 0 0 0 2px rgba(94, 238, 255, 0.10);"></div>
+
+  <!-- Kurtarma / Bağlam Kaybı Uyarı Bandı -->
+  <div id="error-banner" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 hidden glass-panel rounded-xl px-4 py-2.5 text-xs font-semibold text-amber-200 border border-amber-400/60 max-w-md text-center"></div>
+
+  <!-- Küçük Bildirim Toast -->
+  <div id="toast-box" class="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none opacity-0 transition-opacity duration-300 glass-panel rounded-xl px-4 py-2 text-xs font-semibold text-cyan-200 border border-cyan-400/50"></div>
+
+  <!-- Performans İzleyici Pill (F tuşu) -->
+  <div id="fps-pill" class="fixed top-3 right-3 z-30 hidden glass-panel rounded-xl px-3 py-1.5 text-[11px] font-hud text-cyan-200 tracking-wide pointer-events-none">
+    FPS: -- | DC: -- | TRI: --
+  </div>
+
+  <!-- Masaüstü İnce Üst Araç Çubuğu -->
+  <div id="desktop-topbar" class="fixed top-3 left-3 z-20 hidden flex-wrap items-center gap-1.5">
+    <button id="top-time-btn" class="glass-panel rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 hover:border-cyan-400 transition">Gündüz (1-4)</button>
+    <button id="top-preset-btn" class="glass-panel rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:border-amber-400 transition">Dengeli</button>
+    <button id="top-hud-btn" class="glass-panel rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-cyan-400 transition">Vizör (H)</button>
+    <button id="top-fps-btn" class="glass-panel rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-cyan-400 transition">FPS (F)</button>
+    <button id="top-audio-btn" class="glass-panel rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 hover:border-emerald-400 transition">Ses: Açık (M)</button>
+    <button id="top-menu-btn" class="glass-panel rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 hover:border-rose-400 transition">Menü</button>
+  </div>
+
+  <!-- Masaüstü Alt Kontrol İpucu -->
+  <div id="desktop-hint" class="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 hidden pointer-events-none glass-panel rounded-2xl px-4 py-1.5 text-[11px] text-slate-200/90 whitespace-nowrap max-w-[96vw] overflow-x-auto">
+    <b>WASD</b> Uçuş · <b>Fare Sürükle</b> Bakış · <b>Space/C</b> İrtifa · <b>Shift</b> Boost · <b>B</b> Fren · <b>1-4</b> Zaman · <b>M</b> Ses · <b>F</b> FPS · <b>R</b> Sıfırla
+  </div>
+
+  <!-- Açılış Ekranı (Canlı Manhattan Silüeti Üzerinde) -->
+  <div id="start-overlay" class="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-5 bg-gradient-to-t from-slate-950/75 via-slate-900/18 to-slate-950/42">
+    <div class="glass-panel w-full max-w-2xl max-h-[92vh] overflow-y-auto subtle-scroll rounded-3xl p-5 sm:p-7 text-center">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 text-[10px] sm:text-[11px] font-hud tracking-widest mb-2.5">
+        <span class="w-2 h-2 rounded-full bg-cyan-300 animate-pulse"></span>
+        MANHATTAN HOLLOW-SHELL ENGINE · WEBXR
+      </div>
+
+      <h1 class="font-hud text-3xl sm:text-5xl font-black tracking-wider text-white drop-shadow-[0_0_24px_rgba(94,238,255,0.4)]">
+        MARK-X <span class="text-cyan-300">//</span> <span class="text-amber-400">NYC</span>
+      </h1>
+      <p class="text-slate-300/90 text-xs sm:text-sm mt-1.5 mb-5">
+        %100 Boş Kabuk Gökdelenler · Parallax İç Mekan Shader · Gerçekçi Manhattan Yolları · J.A.R.V.I.S. Vizör HUD
+      </p>
+
+      <!-- Ana Başlat Butonları -->
+      <div class="flex flex-col sm:flex-row gap-3 mb-5">
+        <button id="btn-enter-vr" class="btn-vr font-hud text-sm sm:text-base font-bold tracking-wider px-5 py-3.5 rounded-2xl text-white flex-1">
+          VR'DA BAŞLA (QUEST 3S)
+        </button>
+        <button id="btn-enter-desktop" class="btn-desktop font-hud text-sm sm:text-base font-bold tracking-wider px-5 py-3.5 rounded-2xl text-white flex-1">
+          MASAÜSTÜ ÖNİZLEME
+        </button>
+      </div>
+
+      <!-- Zaman & Kalite Ayarları -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4 text-left">
+        <div>
+          <div class="text-[10px] font-hud uppercase tracking-widest text-slate-400 mb-1.5">Zaman &amp; Atmosfer</div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button data-time="morning" class="time-btn chip px-2.5 py-2 rounded-xl text-xs font-semibold">Sabah</button>
+            <button data-time="day" class="time-btn chip chip-active px-2.5 py-2 rounded-xl text-xs font-semibold">Gündüz</button>
+            <button data-time="sunset" class="time-btn chip px-2.5 py-2 rounded-xl text-xs font-semibold">Gün Batımı</button>
+            <button data-time="night" class="time-btn chip px-2.5 py-2 rounded-xl text-xs font-semibold">Gece</button>
+          </div>
+        </div>
+        <div>
+          <div class="text-[10px] font-hud uppercase tracking-widest text-slate-400 mb-1.5">Performans Ön Ayarı</div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button data-preset="quest" class="preset-btn chip px-2 py-2 rounded-xl text-[11px] font-semibold">Quest 3S</button>
+            <button data-preset="balanced" class="preset-btn chip chip-amber-active px-2 py-2 rounded-xl text-[11px] font-semibold">Dengeli</button>
+            <button data-preset="high" class="preset-btn chip px-2 py-2 rounded-xl text-[11px] font-semibold">Yüksek PC</button>
+          </div>
+          <div class="flex items-center gap-1.5 mt-1.5">
+            <button id="cfg-vignette" class="chip chip-active flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold">Vinyet: Açık</button>
+            <button id="cfg-audio" class="chip chip-active flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold">Ses: Açık (M)</button>
+          </div>
+          <div class="mt-2 space-y-1.5 bg-slate-900/60 border border-slate-700/60 rounded-xl p-2">
+            <label class="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+              <span>Efekt Sesi (SFX)</span>
+              <input id="sfx-slider" type="range" min="0" max="100" value="25" class="w-28 accent-cyan-400 cursor-pointer" />
+              <span id="sfx-val" class="w-8 text-right font-hud text-cyan-300">25%</span>
+            </label>
+            <label class="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+              <span>Müzik</span>
+              <input id="music-slider" type="range" min="0" max="100" value="35" class="w-28 accent-amber-400 cursor-pointer" />
+              <span id="music-val" class="w-8 text-right font-hud text-amber-300">35%</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Açılır Gerçek Texture / Model / Müzik Yükleyici -->
+      <div class="text-left">
+        <button id="btn-toggle-drawer" class="w-full flex items-center justify-between px-4 py-2.5 rounded-xl bg-slate-900/80 border border-slate-700/80 hover:border-cyan-400/60 text-xs font-semibold text-cyan-200 transition">
+          <span>Gerçek Texture / Model Yükle (.jpg, .png, .glb, .mp3)</span>
+          <span id="drawer-chevron" class="font-hud text-cyan-400">▼</span>
+        </button>
+
+        <div id="asset-drawer" class="hidden mt-2 p-3.5 rounded-2xl bg-slate-950/85 border border-slate-700/70 space-y-3 text-[11px]">
+          <p class="text-slate-400 leading-relaxed">
+            Kendi gerçek bina fotoğrafını (<b>.jpg/.png</b>) ilgili slota <b>sürükle-bırak</b> veya seçerek 6 arketipten herhangi birini canlı olarak değiştirebilirsin. Ayrıca <b>.glb</b> model ve <b>.mp3</b> müzik yükleyebilirsin.
+          </p>
+
+          <div>
+            <div class="text-[10px] font-hud uppercase tracking-wider text-cyan-300 mb-1.5">Bina Cephe Fotoğrafları (512px+ önerilir)</div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              <label data-tex="0" class="drop-slot flex flex-col gap-1 p-2 rounded-xl bg-slate-900 border border-dashed border-slate-600 cursor-pointer hover:border-cyan-400">
+                <span class="font-semibold text-slate-200">1. Mavi Cam</span>
+                <input type="file" accept="image/*" data-tex="0" class="tex-input text-[9px] text-slate-400" />
+              </label>
+              <label data-tex="1" class="drop-slot flex flex-col gap-1 p-2 rounded-xl bg-slate-900 border border-dashed border-slate-600 cursor-pointer hover:border-cyan-400">
+                <span class="font-semibold text-slate-200">2. Bronz Cam</span>
+                <input type="file" accept="image/*" data-tex="1" class="tex-input text-[9px] text-slate-400" />
+              </label>
+              <label data-tex="2" class="drop-slot flex flex-col gap-1 p-2 rounded-xl bg-slate-900 border border-dashed border-slate-600 cursor-pointer hover:border-cyan-400">
+                <span class="font-semibold text-slate-200">3. Art Deco Taş</span>
+                <input type="file" accept="image/*" data-tex="2" class="tex-input text-[9px] text-slate-400" />
+              </label>
+              <label data-tex="3" class="drop-slot flex flex-col gap-1 p-2 rounded-xl bg-slate-900 border border-dashed border-slate-600 cursor-pointer hover:border-cyan-400">
+                <span class="font-semibold text-slate-200">4. Koyu Çelik</span>
+                <input type="file" accept="image/*" data-tex="3" class="tex-input text-[9px] text-slate-400" />
+              </label>
+              <label data-tex="4" class="drop-slot flex flex-col gap-1 p-2 rounded-xl bg-slate-900 border border-dashed border-slate-600 cursor-pointer hover:border-cyan-400">
+                <span class="font-semibold text-slate-200">5. NYC Tuğla</span>
+                <input type="file" accept="image/*" data-tex="4" class="tex-input text-[9px] text-slate-400" />
+              </label>
+              <label data-tex="5" class="drop-slot flex flex-col gap-1 p-2 rounded-xl bg-slate-900 border border-dashed border-slate-600 cursor-pointer hover:border-cyan-400">
+                <span class="font-semibold text-slate-200">6. Prekast Beton</span>
+                <input type="file" accept="image/*" data-tex="5" class="tex-input text-[9px] text-slate-400" />
+              </label>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-800">
+            <label class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer hover:border-cyan-400">
+              <span>Hero Kule (.glb)</span>
+              <input type="file" accept=".glb,.gltf" data-slot="heroTower" class="glb-input w-24 text-[10px]" />
+            </label>
+            <label class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer hover:border-cyan-400">
+              <span>Jet Uçak (.glb)</span>
+              <input type="file" accept=".glb,.gltf" data-slot="jet" class="glb-input w-24 text-[10px]" />
+            </label>
+            <label class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer hover:border-amber-400">
+              <span>Sakin Müzik (.mp3)</span>
+              <input type="file" accept="audio/*" data-audio="calm" class="audio-input w-24 text-[10px]" />
+            </label>
+            <label class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer hover:border-amber-400">
+              <span>Aksiyon Müziği (.mp3)</span>
+              <input type="file" accept="audio/*" data-audio="action" class="audio-input w-24 text-[10px]" />
+            </label>
+          </div>
+
+          <div class="text-[10px] text-slate-400 leading-relaxed pt-1 border-t border-slate-800">
+            <b>Kısa Kontroller (Quest 3S Touch Plus):</b> Eller hafif yana/geriye + Analog Tetik = İtiş · Eller öne/aşağı = Hava Freni · Grip = Süpersonik Boost · Analog Çubuk = İrtifa &amp; Dönüş.
+          </div>
+        </div>
+      </div>
+
+      <!-- Alt Durum Çubuğu -->
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 mt-4 pt-3 border-t border-slate-700/60">
+        <span id="xr-status-text" class="flex items-center gap-2">
+          <span id="xr-status-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+          WebXR kontrol ediliyor...
+        </span>
+        <span class="text-slate-400 text-[11px]">Zero-Shadow · Hollow Shell · GitHub Pages</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ana Uygulama Motoru (ES Module) -->
+  <script type="module">
+    import * as THREE from 'three';
+
+    /* =========================================================================
+       1. ASSET_CONFIG — GitHub Pages harici dosya yolları (isteğe bağlı)
+       Buraya gerçek bir dosya yolu girildiğinde dinamik GLTFLoader / TextureLoader
+       devreye girer; aksi halde sıfır ek istek ile dahili motor çalışır.
+    ========================================================================= */
+    const ASSET_CONFIG = {
+      textures: [null, null, null, null, null, null], // Örn: 'assets/textures/glass_blue.jpg'
+      models: {
+        heroTower: null, // Örn: 'assets/models/hero_tower.glb'
+        jet: null,       // Örn: 'assets/models/jet.glb'
+      },
+      audio: {
+        calm: null,      // Örn: 'assets/audio/calm.mp3'
+        action: null,    // Örn: 'assets/audio/action.mp3'
+      }
+    };
+
+    /* =========================================================================
+       2. PERFORMANS ÖN AYARLARI & ZAMAN MODLARI
+    ========================================================================= */
+    const QUALITY_PRESETS = {
+      quest:    { label: 'Quest 3S', pixelRatio: 1.0, antialias: false, cloudOctaves: 3, buildingRatio: 0.72, trafficCount: 42 },
+      balanced: { label: 'Dengeli',  pixelRatio: 1.25, antialias: false, cloudOctaves: 4, buildingRatio: 1.0,  trafficCount: 84 },
+      high:     { label: 'Yüksek PC', pixelRatio: 1.5, antialias: true,  cloudOctaves: 4, buildingRatio: 1.0,  trafficCount: 120 },
+    };
+
+    const TIME_PRESETS = {
+      morning: {
+        label: 'SABAH',
+        sunDir: new THREE.Vector3(0.70, 0.27, -0.66).normalize(),
+        sunColor: new THREE.Color('#ffd9b3'),
+        sunIntensity: 2.35,
+        hemiSky: new THREE.Color('#a4cbff'),
+        hemiGround: new THREE.Color('#5b5466'),
+        hemiIntensity: 1.0,
+        fogColor: new THREE.Color('#c8bfd3'),
+        fogDensity: 0.00038,
+        zenith: new THREE.Color('#275aa3'),
+        horizon: new THREE.Color('#f4c7b8'),
+        groundSky: new THREE.Color('#475569'),
+        cloudColor: new THREE.Color('#fff1ea'),
+        cloudShadow: new THREE.Color('#8e7f9d'),
+        nightFactor: 0.22,
+        waterDeep: new THREE.Color('#133554'),
+        waterShallow: new THREE.Color('#4e82a8'),
+      },
+      day: {
+        label: 'GÜNDÜZ',
+        sunDir: new THREE.Vector3(0.45, 0.75, -0.48).normalize(),
+        sunColor: new THREE.Color('#fffaf0'),
+        sunIntensity: 2.9,
+        hemiSky: new THREE.Color('#9ad8ff'),
+        hemiGround: new THREE.Color('#4c5769'),
+        hemiIntensity: 1.15,
+        fogColor: new THREE.Color('#a6d0f2'),
+        fogDensity: 0.00028,
+        zenith: new THREE.Color('#0f4ea3'),
+        horizon: new THREE.Color('#bde3ff'),
+        groundSky: new THREE.Color('#477091'),
+        cloudColor: new THREE.Color('#ffffff'),
+        cloudShadow: new THREE.Color('#8fa8c4'),
+        nightFactor: 0.04,
+        waterDeep: new THREE.Color('#0a4063'),
+        waterShallow: new THREE.Color('#38a3d1'),
+      },
+      sunset: {
+        label: 'GÜN BATIMI',
+        sunDir: new THREE.Vector3(-0.76, 0.16, -0.63).normalize(),
+        sunColor: new THREE.Color('#ff8f42'),
+        sunIntensity: 2.6,
+        hemiSky: new THREE.Color('#b87aa8'),
+        hemiGround: new THREE.Color('#3b2838'),
+        hemiIntensity: 0.92,
+        fogColor: new THREE.Color('#c77b68'),
+        fogDensity: 0.00043,
+        zenith: new THREE.Color('#1f2861'),
+        horizon: new THREE.Color('#ff8e52'),
+        groundSky: new THREE.Color('#3c2436'),
+        cloudColor: new THREE.Color('#ffc08c'),
+        cloudShadow: new THREE.Color('#5a3d66'),
+        nightFactor: 0.62,
+        waterDeep: new THREE.Color('#1c2a4d'),
+        waterShallow: new THREE.Color('#cc7252'),
+      },
+      night: {
+        label: 'GECE',
+        sunDir: new THREE.Vector3(-0.34, 0.56, -0.75).normalize(),
+        sunColor: new THREE.Color('#8bb8ff'),
+        sunIntensity: 1.1,
+        hemiSky: new THREE.Color('#1f335c'),
+        hemiGround: new THREE.Color('#090f1d'),
+        hemiIntensity: 0.58,
+        fogColor: new THREE.Color('#091326'),
+        fogDensity: 0.00048,
+        zenith: new THREE.Color('#020612'),
+        horizon: new THREE.Color('#14284f'),
+        groundSky: new THREE.Color('#040914'),
+        cloudColor: new THREE.Color('#213863'),
+        cloudShadow: new THREE.Color('#081020'),
+        nightFactor: 1.0,
+        waterDeep: new THREE.Color('#020814'),
+        waterShallow: new THREE.Color('#0e2d52'),
+      }
+    };
+    const TIME_KEYS = ['morning', 'day', 'sunset', 'night'];
+    const PRESET_KEYS = ['quest', 'balanced', 'high'];
+
+    const state = {
+      started: false,
+      inVR: false,
+      timeMode: 'day',
+      preset: 'balanced',
+      vignetteEnabled: true,
+      audioEnabled: true,
+      sfxVolume: 0.25,
+      musicVolume: 0.35,
+      helmetRimVisible: true,
+      showFPS: false,
+      energy: 100,
+      score: 0,
+      combo: 1,
+      comboTimer: 0,
+      ringsPassed: 0,
+      activeRingIndex: 0,
+      speed: 0,
+      verticalSpeed: 0,
+      thrustLeft: 0,
+      thrustRight: 0,
+      boosting: false,
+      braking: false,
+      wasBoosting: false,
+      sonicBoomCooldown: 0,
+      lastLockTarget: '',
+      lockChimeCooldown: 0,
+      helmetBoot: 0,
+      hudTimer: 0,
+      fpsTimer: 0,
+      fpsFrames: 0,
+      yaw: 0,
+      pitch: -0.05,
+      bank: 0,
+      pointerDragging: false,
+      lastPointerX: 0,
+      lastPointerY: 0,
+      orbitAngle: 0.42,
+      aiPulse: 0,
+      vignetteAmount: 0,
+      lockName: 'HERO TOWER',
+      lockDist: 0,
+      prevBtns: { x: false, y: false, a: false, b: false },
+    };
+
+    /* =========================================================================
+       3. SIFIR GC TAHSİSİ — Global yeniden kullanılabilir matematik nesneleri
+    ========================================================================= */
+    const _v1 = new THREE.Vector3();
+    const _v2 = new THREE.Vector3();
+    const _v3 = new THREE.Vector3();
+    const _fwd = new THREE.Vector3();
+    const _right = new THREE.Vector3();
+    const _up = new THREE.Vector3(0, 1, 0);
+    const _pos = new THREE.Vector3();
+    const _scl = new THREE.Vector3();
+    const _q1 = new THREE.Quaternion();
+    const _m4 = new THREE.Matrix4();
+    const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+    /* =========================================================================
+       4. HATA & KURTARMA KORUMALARI (Toast + Error Banner)
+    ========================================================================= */
+    const toastBox = document.getElementById('toast-box');
+    const errorBanner = document.getElementById('error-banner');
+    let toastTimer = null;
+
+    function showToast(msg, ms = 2200) {
+      if (!toastBox || state.inVR) return;
+      toastBox.textContent = msg;
+      toastBox.style.opacity = '1';
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toastBox.style.opacity = '0'; }, ms);
+    }
+
+    function showErrorBanner(msg) {
+      if (!errorBanner) return;
+      errorBanner.textContent = msg;
+      errorBanner.classList.remove('hidden');
+    }
+
+    window.addEventListener('error', (e) => {
+      console.warn('Runtime error caught:', e.message);
+      showErrorBanner('Uyarı: ' + (e.message || 'Beklenmeyen hata yakalandı.'));
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      console.warn('Unhandled rejection:', e.reason);
+    });
+
+    /* =========================================================================
+       5. THREE.JS SAHNE, KAMERA, RENDERER (Zero-Shadow, Ultra Stabil)
+    ========================================================================= */
+    const container = document.getElementById('scene-container');
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(TIME_PRESETS.day.fogColor.getHex(), TIME_PRESETS.day.fogDensity);
+
+    const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.25, 4200);
+
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        powerPreference: 'high-performance',
+        preserveDrawingBuffer: false,
+        stencil: false,
+        antialias: false,
+      });
+    } catch (err) {
+      container.innerHTML = '<div style="padding:2rem;color:#fca5a5;text-align:center;">WebGL başlatılamadı. Donanım hızlandırmayı etkinleştirin.</div>';
+      throw err;
+    }
+
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY_PRESETS.balanced.pixelRatio));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = false; // Zero shadow map crash protection!
+    renderer.xr.enabled = true;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(renderer.domElement);
+
+    renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      showErrorBanner('WebGL bağlamı geçici olarak kayboldu, kurtarma bekleniyor...');
+    }, false);
+    renderer.domElement.addEventListener('webglcontextrestored', () => {
+      errorBanner.classList.add('hidden');
+      showToast('WebGL bağlamı geri yüklendi.');
+      rebuildEnvMap();
+    }, false);
+
+    const startSpawn = new THREE.Vector3(0, 138, 560);
+    const playerRig = new THREE.Group();
+    playerRig.position.copy(startSpawn);
+    playerRig.add(camera);
+    scene.add(playerRig);
+    const velocity = new THREE.Vector3();
+
+    const sunLight = new THREE.DirectionalLight(0xfffaf0, 2.9);
+    sunLight.position.set(450, 760, -480);
+    scene.add(sunLight);
+
+    const hemiLight = new THREE.HemisphereLight(0x9ad8ff, 0x4c5769, 1.15);
+    scene.add(hemiLight);
+
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    pmremGenerator.compileEquirectangularShader();
+    let currentEnvRT = null;
+
+    /* =========================================================================
+       6. %100 BOŞ KABUK GÖKDELEN GEOMETRİSİ (5 Quad = 10 Üçgen, Alt Yüz Yok!)
+    ========================================================================= */
+    function createHollowBuildingGeometry() {
+      // Taban y = 0, Tavan y = 1, x/z = -0.5 .. +0.5
+      // Yalnızca 4 dış duvar + 1 düz çatı (5 quad = 10 üçgen). Alt yüz ve iç geometri YOK!
+      const positions = new Float32Array([
+        // Ön (+Z)
+        -0.5, 0,  0.5,   0.5, 0,  0.5,   0.5, 1,  0.5,  -0.5, 1,  0.5,
+        // Arka (-Z)
+         0.5, 0, -0.5,  -0.5, 0, -0.5,  -0.5, 1, -0.5,   0.5, 1, -0.5,
+        // Sağ (+X)
+         0.5, 0,  0.5,   0.5, 0, -0.5,   0.5, 1, -0.5,   0.5, 1,  0.5,
+        // Sol (-X)
+        -0.5, 0, -0.5,  -0.5, 0,  0.5,  -0.5, 1,  0.5,  -0.5, 1, -0.5,
+        // Çatı (+Y)
+        -0.5, 1,  0.5,   0.5, 1,  0.5,   0.5, 1, -0.5,  -0.5, 1, -0.5,
+      ]);
+
+      const normals = new Float32Array([
+         0, 0,  1,  0, 0,  1,  0, 0,  1,  0, 0,  1,
+         0, 0, -1,  0, 0, -1,  0, 0, -1,  0, 0, -1,
+         1, 0,  0,  1, 0,  0,  1, 0,  0,  1, 0,  0,
+        -1, 0,  0, -1, 0,  0, -1, 0,  0, -1, 0,  0,
+         0, 1,  0,  0, 1,  0,  0, 1,  0,  0, 1,  0,
+      ]);
+
+      const uvs = new Float32Array([
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1,
+        0, 0, 1, 0, 1, 1, 0, 1,
+      ]);
+
+      const indices = [
+         0,  1,  2,   0,  2,  3,
+         4,  5,  6,   4,  6,  7,
+         8,  9, 10,   8, 10, 11,
+        12, 13, 14,  12, 14, 15,
+        16, 17, 18,  16, 18, 19,
+      ];
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      return geo;
+    }
+
+    const hollowBoxGeo = createHollowBuildingGeometry();
+
+    /* =========================================================================
+       7. 6 FOTOĞRAF KALİTESİNDE 512×512 CEPHE, ÇATI & MANHATTAN YOL DOKULARI
+    ========================================================================= */
+    function createRooftopTexture() {
+      const s = 256;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#383d45';
+      ctx.fillRect(0, 0, s, s);
+
+      for (let i = 0; i < 4200; i++) {
+        const g = 46 + Math.floor(Math.random() * 34);
+        ctx.fillStyle = `rgb(${g},${g + 1},${g + 3})`;
+        ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+      }
+      ctx.strokeStyle = 'rgba(20,24,28,0.4)';
+      ctx.lineWidth = 2;
+      for (let i = 32; i < s; i += 64) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, s); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(s, i); ctx.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function createRoadTileTexture() {
+      const s = 1024;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+
+      // Koyu agregalı asfalt
+      ctx.fillStyle = '#1f2329';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 18000; i++) {
+        const g = 24 + Math.floor(Math.random() * 24);
+        ctx.fillStyle = `rgb(${g},${g + 2},${g + 5})`;
+        ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+      }
+
+      // Lastik izi şeritleri
+      const drawW = 128;
+      ctx.fillStyle = 'rgba(8,10,13,0.28)';
+      ctx.fillRect(36, 0, 28, s);
+      ctx.fillRect(s - 64, 0, 28, s);
+      ctx.fillRect(0, 36, s, 28);
+      ctx.fillRect(0, s - 64, s, 28);
+
+      // Çift sarı orta şerit çizgisi (kavşaklar arası)
+      ctx.fillStyle = '#f1be2c';
+      ctx.fillRect(s / 2 - 8, drawW, 6, s - drawW * 2);
+      ctx.fillRect(s / 2 + 2, drawW, 6, s - drawW * 2);
+      ctx.fillRect(drawW, s / 2 - 8, s - drawW * 2, 6);
+      ctx.fillRect(drawW, s / 2 + 2, s - drawW * 2, 6);
+
+      // Beyaz kesik şerit çizgileri
+      ctx.fillStyle = 'rgba(235, 240, 246, 0.85)';
+      for (let p = drawW + 20; p < s - drawW - 20; p += 64) {
+        ctx.fillRect(s * 0.25, p, 4, 28);
+        ctx.fillRect(s * 0.75, p, 4, 28);
+        ctx.fillRect(p, s * 0.25, 28, 4);
+        ctx.fillRect(p, s * 0.75, 28, 4);
+      }
+
+      // Zebra yaya geçitleri + dur çizgileri
+      for (let k = 16; k < s - 16; k += 32) {
+        if (k > s / 2 - 28 && k < s / 2 + 28) continue;
+        ctx.fillRect(k, drawW - 44, 16, 36);
+        ctx.fillRect(k, s - drawW + 8, 16, 36);
+        ctx.fillRect(drawW - 44, k, 36, 16);
+        ctx.fillRect(s - drawW + 8, k, 36, 16);
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(9, 13);
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function createSidewalkTexture() {
+      const s = 256;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#9aa1aa';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 2500; i++) {
+        const g = 140 + Math.floor(Math.random() * 26);
+        ctx.fillStyle = `rgb(${g},${g},${g + 3})`;
+        ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+      }
+      ctx.strokeStyle = 'rgba(72,78,86,0.45)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= s; i += 32) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, s); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(s, i); ctx.stroke();
+      }
+      ctx.strokeStyle = '#6b7280';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(4, 4, s - 8, s - 8);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return tex;
+    }
+
+    /**
+     * 6 Fotografik Manhattan Cephe Dokusu (512x512 tile = 4x4 pencere modülü = ~15m x 15m)
+     */
+    function createFacadeTexture(archIndex) {
+      const s = 512;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+
+      const styles = [
+        // 0: Midtown Blue Curtain-Wall Glass
+        { wall: '#3c536d', glass: ['#5f95c2', '#4c7ea8', '#6da6d4'], frame: '#cbd5e1', cols: 4, rows: 4, padX: 7, padY: 9, brick: false },
+        // 1: Bronze / Champagne Financial Glass
+        { wall: '#463a31', glass: ['#6e5746', '#5c483a', '#7c624e'], frame: '#9c8369', cols: 4, rows: 4, padX: 7, padY: 9, brick: false },
+        // 2: Classic NYC Art Deco Limestone
+        { wall: '#c7baa3', glass: ['#2d3f4f', '#36495c', '#243442'], frame: '#e0d5c1', cols: 4, rows: 4, padX: 19, padY: 16, brick: false, deco: true },
+        // 3: Dark Charcoal Steel & Glass
+        { wall: '#20262e', glass: ['#2b3e52', '#344c63', '#233344'], frame: '#4a5565', cols: 4, rows: 4, padX: 6, padY: 8, brick: false },
+        // 4: Authentic NYC Red Brick Residential
+        { wall: '#7e3c30', glass: ['#2a3540', '#33414e', '#222b35'], frame: '#c2b9ac', cols: 4, rows: 4, padX: 20, padY: 17, brick: true },
+        // 5: Modern Precast Concrete & Ribbon Glass
+        { wall: '#949ca6', glass: ['#456885', '#3b5a73', '#507694'], frame: '#b4bcc5', cols: 4, rows: 4, padX: 4, padY: 22, brick: false },
+      ];
+      const st = styles[archIndex];
+
+      ctx.fillStyle = st.wall;
+      ctx.fillRect(0, 0, s, s);
+
+      // Tuğla deseni ve harç çizgileri (Arketip 4)
+      if (st.brick) {
+        for (let y = 0; y < s; y += 12) {
+          const offset = (y / 12) % 2 === 0 ? 0 : 14;
+          for (let x = -14; x < s; x += 28) {
+            const shade = Math.random();
+            ctx.fillStyle = shade > 0.65 ? '#8f4739' : (shade > 0.3 ? '#74352a' : '#632b22');
+            ctx.fillRect(x + offset + 1, y + 1, 26, 10);
+          }
+        }
+      } else {
+        // Fine mineral / metal grain
+        for (let i = 0; i < 4800; i++) {
+          ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.05)';
+          ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+        }
+      }
+
+      const cellW = s / st.cols;
+      const cellH = s / st.rows;
+
+      for (let r = 0; r < st.rows; r++) {
+        // Yatay kat bandı
+        ctx.fillStyle = st.frame;
+        ctx.fillRect(0, r * cellH, s, 4);
+
+        for (let col = 0; col < st.cols; col++) {
+          const x = col * cellW + st.padX;
+          const y = r * cellH + st.padY;
+          const w = cellW - st.padX * 2;
+          const h = cellH - st.padY * 2;
+
+          // Pencere denizliği & lento
+          ctx.fillStyle = st.frame;
+          ctx.fillRect(x - 3, y - 4, w + 6, 4);
+          ctx.fillRect(x - 4, y + h, w + 8, 5);
+
+          // Denizlik altı hafif kir / yağmur izi
+          ctx.fillStyle = 'rgba(0,0,0,0.16)';
+          ctx.fillRect(x - 1, y + h + 5, w + 2, 7);
+
+          // Cam tonu
+          ctx.fillStyle = st.glass[(r + col) % st.glass.length];
+          ctx.fillRect(x, y, w, h);
+
+          // Hafif ofis jaluzi / perde çizgisi
+          if (Math.random() > 0.35) {
+            ctx.fillStyle = 'rgba(255,255,255,0.10)';
+            ctx.fillRect(x, y, w, h * (0.2 + Math.random() * 0.3));
+          }
+
+          // İç doğrama (Mullion)
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x, y, w, h);
+          ctx.beginPath(); ctx.moveTo(x + w / 2, y); ctx.lineTo(x + w / 2, y + h); ctx.stroke();
+
+          if (st.brick && col === 1) {
+            // İnce yangın merdiveni demir silüeti
+            ctx.strokeStyle = 'rgba(22, 24, 28, 0.52)';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x - 2, y + h - 18, w + 4, 18);
+          }
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function createGrassTexture() {
+      const s = 512;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#386b36';
+      ctx.fillRect(0, 0, s, s);
+      // Hafif biçme çizgileri
+      for (let y = 0; y < s; y += 32) {
+        ctx.fillStyle = (y / 32) % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.04)';
+        ctx.fillRect(0, y, s, 32);
+      }
+      for (let i = 0; i < 8000; i++) {
+        const g = 88 + Math.floor(Math.random() * 44);
+        ctx.fillStyle = `rgb(${Math.floor(g * 0.52)},${g},${Math.floor(g * 0.45)})`;
+        ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(8, 10);
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function createStoneBankTexture() {
+      const s = 256;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#6f6c66';
+      ctx.fillRect(0, 0, s, s);
+      for (let y = 0; y < s; y += 32) {
+        const off = ((y / 32) % 2) * 32;
+        for (let x = -32; x < s; x += 64) {
+          const v = 96 + Math.floor(Math.random() * 28);
+          ctx.fillStyle = `rgb(${v + 4},${v + 2},${v - 2})`;
+          ctx.fillRect(x + off + 2, y + 2, 60, 28);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function createLakebedTexture() {
+      const s = 256;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#1b353c';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 4500; i++) {
+        const v = 24 + Math.floor(Math.random() * 32);
+        ctx.fillStyle = `rgb(${v},${v + 22},${v + 24})`;
+        ctx.fillRect(Math.random() * s, Math.random() * s, 3, 3);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(4, 5);
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function createParkPathTexture() {
+      const s = 256;
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#8b8a84';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 3500; i++) {
+        const v = 122 + Math.floor(Math.random() * 32);
+        ctx.fillStyle = `rgb(${v},${v - 2},${v - 6})`;
+        ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    const roofTexture = createRooftopTexture();
+    const roadTexture = createRoadTileTexture();
+    const sidewalkTexture = createSidewalkTexture();
+    const grassTexture = createGrassTexture();
+    const stoneBankTexture = createStoneBankTexture();
+    const lakebedTexture = createLakebedTexture();
+    const parkPathTexture = createParkPathTexture();
+    const facadeTextures = [0, 1, 2, 3, 4, 5].map(createFacadeTexture);
+
+    /* =========================================================================
+       8. SINGLE-DRAW-CALL HOLLOW SKYSCRAPER PARALLAX SHADER (WebGL2 Güvenli)
+       - Her InstancedMesh batch'i SADECE TEK uFacadeMap ve uRoofMap bağlar!
+       - aScale (vec3) ve aTint (vec3) ile sıfır esneme, sıfır siyah/boş bina
+    ========================================================================= */
+    const buildingUniformsGlobal = {
+      uSunDir:      { value: TIME_PRESETS.day.sunDir.clone() },
+      uSunColor:    { value: TIME_PRESETS.day.sunColor.clone() },
+      uSkyColor:    { value: TIME_PRESETS.day.horizon.clone() },
+      uFogColor:    { value: TIME_PRESETS.day.fogColor.clone() },
+      uFogDensity:  { value: TIME_PRESETS.day.fogDensity },
+      uNightFactor: { value: TIME_PRESETS.day.nightFactor },
+    };
+
+    function createBuildingShaderMaterial(facadeTex, isGlassHeavy = true) {
+      return new THREE.ShaderMaterial({
+        side: THREE.FrontSide,
+        uniforms: {
+          uFacadeMap:   { value: facadeTex },
+          uRoofMap:     { value: roofTexture },
+          uIsGlass:     { value: isGlassHeavy ? 1.0 : 0.35 },
+          uSunDir:      buildingUniformsGlobal.uSunDir,
+          uSunColor:    buildingUniformsGlobal.uSunColor,
+          uSkyColor:    buildingUniformsGlobal.uSkyColor,
+          uFogColor:    buildingUniformsGlobal.uFogColor,
+          uFogDensity:  buildingUniformsGlobal.uFogDensity,
+          uNightFactor: buildingUniformsGlobal.uNightFactor,
+        },
+        vertexShader: /* glsl */`
+          attribute vec3 aScale;
+          attribute vec3 aTint;
+          attribute float aSeed;
+
+          varying vec3 vWorldPos;
+          varying vec3 vWorldNormal;
+          varying vec2 vUv;
+          varying vec3 vScale;
+          varying vec3 vTint;
+          varying float vSeed;
+
+          void main() {
+            vUv = uv;
+            vScale = aScale;
+            vTint = aTint;
+            vSeed = aSeed;
+
+            #ifdef USE_INSTANCING
+              vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+              vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+            #else
+              vec4 worldPos = modelMatrix * vec4(position, 1.0);
+              vWorldNormal = normalize(mat3(modelMatrix) * normal);
+            #endif
+            vWorldPos = worldPos.xyz;
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `,
+        fragmentShader: /* glsl */`
+          precision highp float;
+
+          uniform sampler2D uFacadeMap;
+          uniform sampler2D uRoofMap;
+          uniform float uIsGlass;
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;
+          uniform vec3 uSkyColor;
+          uniform vec3 uFogColor;
+          uniform float uFogDensity;
+          uniform float uNightFactor;
+
+          varying vec3 vWorldPos;
+          varying vec3 vWorldNormal;
+          varying vec2 vUv;
+          varying vec3 vScale;
+          varying vec3 vTint;
+          varying float vSeed;
+
+          float hash21(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          }
+
+          void main() {
+            vec3 N = normalize(vWorldNormal);
+            vec3 V = normalize(cameraPosition - vWorldPos);
+            float dist = length(cameraPosition - vWorldPos);
+            vec3 col;
+
+            // --- TEMİZ MANHATTAN ÇATI (Y > 0.5) ---
+            if (N.y > 0.5) {
+              vec2 rUv = vUv * max(vScale.xz, vec2(1.0)) / 20.0;
+              col = texture2D(uRoofMap, rUv).rgb * vTint;
+              float edge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+              float parapet = smoothstep(0.0, 0.09, edge);
+              col *= mix(0.62, 1.0, parapet);
+              float ndl = max(dot(N, normalize(uSunDir)), 0.0);
+              col *= (0.50 + ndl * 0.62);
+            } else {
+              // --- GERÇEK METRE ÖLÇEKLİ CEPHE (Sıfır Esneme, Sıfır Eksik Doku) ---
+              float faceW = abs(N.x) > 0.5 ? vScale.z : vScale.x;
+              float metersX = vUv.x * max(faceW, 1.0);
+              float metersY = vUv.y * max(vScale.y, 1.0);
+
+              vec2 tileUv = vec2(metersX / 16.0, metersY / 18.0);
+              vec3 baseCol = texture2D(uFacadeMap, tileUv).rgb * vTint;
+
+              vec2 winId = floor(vec2(metersX / 4.0, metersY / 4.5));
+              vec2 winLocal = fract(vec2(metersX / 4.0, metersY / 4.5));
+              float cellMask = step(0.16, winLocal.x) * step(winLocal.x, 0.84) * step(0.20, winLocal.y) * step(winLocal.y, 0.84);
+
+              float rnd = hash21(winId + floor(vSeed * 97.0));
+              vec2 roomShift = winLocal - 0.5 - V.xy * 0.14;
+              float roomDepth = clamp(1.0 - length(roomShift) * 1.15, 0.28, 1.0);
+
+              float ndv = max(dot(N, V), 0.0);
+              float fresnel = pow(1.0 - ndv, 3.0) * 0.52 * uIsGlass;
+              float ndl = max(dot(N, normalize(uSunDir)), 0.0);
+              vec3 lit = baseCol * (0.46 + ndl * 0.64);
+
+              float lobbyBand = step(metersY, 7.5);
+              float ao = smoothstep(0.0, 14.0, metersY) * 0.30 + 0.70;
+              lit *= ao;
+              if (lobbyBand > 0.5) lit = mix(lit, vec3(0.14, 0.17, 0.21), 0.42);
+
+              float isLit = step(0.56 - uNightFactor * 0.28, rnd);
+              vec3 roomTint = rnd > 0.80 ? vec3(1.0, 0.84, 0.58)
+                            : (rnd > 0.66 ? vec3(1.0, 0.92, 0.74) : vec3(0.68, 0.86, 1.0));
+              vec3 nightGlow = roomTint * roomDepth * isLit * cellMask * uNightFactor * 1.45;
+
+              col = mix(lit, uSkyColor * 1.12, fresnel) + nightGlow;
+            }
+
+            float fogFactor = 1.0 - exp(-pow(dist * max(uFogDensity, 1e-4), 2.0));
+            col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `
+      });
+    }
+
+    const buildingMaterials = facadeTextures.map((tex, i) => createBuildingShaderMaterial(tex, i <= 1 || i === 3));
+
+    /* =========================================================================
+       9. GÖKYÜZÜ & BULUT DOME + BULUT KATMANI (y = 290m) + SU (y = -8m)
+    ========================================================================= */
+    const skyUniforms = {
+      uTime:        { value: 0 },
+      uSunDir:      { value: TIME_PRESETS.day.sunDir.clone() },
+      uZenith:      { value: TIME_PRESETS.day.zenith.clone() },
+      uHorizon:     { value: TIME_PRESETS.day.horizon.clone() },
+      uGround:      { value: TIME_PRESETS.day.groundSky.clone() },
+      uSunColor:    { value: TIME_PRESETS.day.sunColor.clone() },
+      uCloudColor:  { value: TIME_PRESETS.day.cloudColor.clone() },
+      uCloudShadow: { value: TIME_PRESETS.day.cloudShadow.clone() },
+      uNightFactor: { value: TIME_PRESETS.day.nightFactor },
+    };
+
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: skyUniforms,
+      vertexShader: /* glsl */`
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldDir = position;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */`
+        precision highp float;
+        uniform float uTime;
+        uniform vec3 uSunDir, uZenith, uHorizon, uGround, uSunColor, uCloudColor, uCloudShadow;
+        uniform float uNightFactor;
+        varying vec3 vWorldDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm(vec2 p) {
+          float v = 0.0, a = 0.5;
+          for (int i = 0; i < 4; i++) {
+            v += a * noise(p);
+            p *= 2.05;
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        void main() {
+          vec3 d = normalize(vWorldDir);
+          float h = clamp(d.y, 0.0, 1.0);
+          vec3 sky = d.y >= 0.0
+            ? mix(uHorizon, uZenith, pow(h, 0.52))
+            : mix(uHorizon, uGround, pow(clamp(-d.y, 0.0, 1.0), 0.45));
+
+          // Güneş diski ve atmosferik hale
+          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+          float halo = pow(sunDot, 14.0) * 0.34 + pow(sunDot, 220.0) * 1.15;
+          sky += uSunColor * halo * (1.0 - uNightFactor * 0.55);
+
+          // Yüksek kubbe bulutları
+          if (d.y > 0.03) {
+            vec2 cuv = d.xz / (d.y + 0.16) * 1.35 + vec2(uTime * 0.012, uTime * 0.005);
+            float c = smoothstep(0.46, 0.78, fbm(cuv));
+            float fade = smoothstep(0.03, 0.25, d.y);
+            vec3 cCol = mix(uCloudShadow, uCloudColor, clamp(0.42 + sunDot * 0.58, 0.0, 1.0));
+            sky = mix(sky, cCol, c * fade * 0.68);
+          }
+
+          // Gece yıldızları
+          if (uNightFactor > 0.15 && d.y > 0.05) {
+            vec2 suv = floor(d.xz / (d.y + 0.08) * 180.0);
+            float st = step(0.9965, hash21(suv));
+            sky += vec3(0.82, 0.9, 1.0) * st * uNightFactor * smoothstep(0.05, 0.35, d.y);
+          }
+
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `,
+    });
+
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(3200, 24, 16), skyMat);
+    scene.add(skyDome);
+
+    // Alt-üst uçulabilir bulut katmanı (y = 290m)
+    const cloudMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: skyUniforms.uTime,
+        uCloudColor: skyUniforms.uCloudColor,
+        uCloudShadow: skyUniforms.uCloudShadow,
+        uFogColor: buildingUniformsGlobal.uFogColor,
+      },
+      vertexShader: /* glsl */`
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */`
+        precision highp float;
+        uniform float uTime;
+        uniform vec3 uCloudColor, uCloudShadow, uFogColor;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+
+        float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+        float noise(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        void main() {
+          vec2 p = vUv * 14.0 + vec2(uTime * 0.025, uTime * 0.01);
+          float n = noise(p) * 0.6 + noise(p * 2.15) * 0.28 + noise(p * 4.3) * 0.12;
+          float alpha = smoothstep(0.54, 0.80, n);
+          float dist = length(cameraPosition.xz - vWorldPos.xz);
+          float radial = 1.0 - smoothstep(900.0, 2200.0, dist);
+          vec3 col = mix(uCloudShadow, uCloudColor, smoothstep(0.5, 0.85, n));
+          col = mix(col, uFogColor, smoothstep(1000.0, 2300.0, dist));
+          gl_FragColor = vec4(col, alpha * radial * 0.42);
+        }
+      `,
+    });
+    const cloudLayer = new THREE.Mesh(new THREE.PlaneGeometry(5200, 5200), cloudMat);
+    cloudLayer.rotation.x = -Math.PI / 2;
+    cloudLayer.position.y = 290;
+    scene.add(cloudLayer);
+
+    // Hudson & East River Okyanus Yüzeyi (y = -8m)
+    const waterUniforms = {
+      uTime:     { value: 0 },
+      uSunDir:   { value: TIME_PRESETS.day.sunDir.clone() },
+      uSunColor: { value: TIME_PRESETS.day.sunColor.clone() },
+      uDeep:     { value: TIME_PRESETS.day.waterDeep.clone() },
+      uShallow:  { value: TIME_PRESETS.day.waterShallow.clone() },
+    };
+
+    const oceanMat = new THREE.ShaderMaterial({
+      uniforms: waterUniforms,
+      vertexShader: /* glsl */`
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */`
+        precision highp float;
+        uniform float uTime;
+        uniform vec3 uSunDir, uSunColor, uDeep, uShallow;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float w1 = sin(vWorldPos.x * 0.04 + uTime * 1.1) * 0.06 + cos(vWorldPos.z * 0.09 + uTime * 1.4) * 0.03;
+          float w2 = cos(vWorldPos.z * 0.045 + uTime * 0.9) * 0.06 + sin(vWorldPos.x * 0.08 - uTime * 1.2) * 0.03;
+          vec3 N = normalize(vec3(w1, 1.0, w2));
+          float fres = pow(1.0 - max(dot(V, N), 0.0), 3.0);
+          vec3 H = normalize(normalize(uSunDir) + V);
+          float spec = pow(max(dot(N, H), 0.0), 72.0) * 1.15;
+          vec3 col = mix(uDeep, uShallow, fres * 0.78) + uSunColor * spec;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(7600, 7600), oceanMat);
+    oceanMesh.rotation.x = -Math.PI / 2;
+    oceanMesh.position.y = -8.0;
+    scene.add(oceanMesh);
+
+    /* =========================================================================
+       10. MANHATTAN IZGARASI SABİTLERİ & ŞEHİR GRUBU
+    ========================================================================= */
+    const cityGroup = new THREE.Group();
+    scene.add(cityGroup);
+
+    const COLS = 9;
+    const ROWS = 13;
+    const CELL_W = 156;
+    const CELL_L = 176;
+    const ISLAND_W = COLS * CELL_W;
+    const ISLAND_L = ROWS * CELL_L;
+    const ORIGIN_X = -((COLS - 1) * 0.5) * CELL_W;
+    const ORIGIN_Z = -((ROWS - 1) * 0.5) * CELL_L;
+
+    // Yol şerit çizgilerini hücre sınırlarına (trafik hizasına) oturt
+    roadTexture.offset.set(0.5, 0.5);
+
+    // Rıhtım / Ada temeli (y = -12 .. -1.2)
+    const seawall = new THREE.Mesh(
+      new THREE.BoxGeometry(ISLAND_W + 24, 10.8, ISLAND_L + 24),
+      new THREE.MeshLambertMaterial({ color: 0x5c6470 })
+    );
+    seawall.position.y = -6.6;
+    cityGroup.add(seawall);
+
+    // Tek çizim çağrılı Manhattan Yol Ağı (y = 0.0)
+    const roadPlaneGeo = new THREE.PlaneGeometry(ISLAND_W, ISLAND_L);
+    roadPlaneGeo.rotateX(-Math.PI / 2);
+    const roadMesh = new THREE.Mesh(
+      roadPlaneGeo,
+      new THREE.MeshStandardMaterial({ map: roadTexture, roughness: 0.86, metalness: 0.05 })
+    );
+    roadMesh.position.y = 0.0;
+    cityGroup.add(roadMesh);
+
+    // Kaldırım adaları (top y = 0.35m, Central Park hariç)
+    const isParkBlock = (c, r) => c >= 3 && c <= 5 && r >= 1 && r <= 3;
+    const isHeroBlock = (c, r) => c === 4 && r === 6;
+
+    const swPositions = [];
+    for (let c = 0; c < COLS; c++) {
+      for (let r = 0; r < ROWS; r++) {
+        if (isParkBlock(c, r)) continue;
+        swPositions.push({ x: ORIGIN_X + c * CELL_W, z: ORIGIN_Z + r * CELL_L });
+      }
+    }
+    const swIM = new THREE.InstancedMesh(
+      hollowBoxGeo,
+      new THREE.MeshStandardMaterial({ map: sidewalkTexture, roughness: 0.9, metalness: 0.02 }),
+      swPositions.length
+    );
+    swPositions.forEach((p, i) => {
+      _m4.compose(_pos.set(p.x, 0.0, p.z), _q1.identity(), _scl.set(CELL_W - 36, 0.35, CELL_L - 36));
+      swIM.setMatrixAt(i, _m4);
+    });
+    swIM.instanceMatrix.needsUpdate = true;
+    cityGroup.add(swIM);
+
+    // Central Park — Göl Konturu Çimden GERÇEKTEN OYULMUŞTUR (Sıfır Z-Fighting!)
+    const parkX = ORIGIN_X + 4 * CELL_W;
+    const parkZ = ORIGIN_Z + 2 * CELL_L;
+    const parkW = CELL_W * 3 - 26;
+    const parkL = CELL_L * 3 - 26;
+    const lakeCenterX = parkX + 18;
+    const lakeCenterZ = parkZ + 6;
+
+    // Organik kıvrımlı göl konturu (saat yönünün tersine local XY, rotateX(-PI/2) sonrası XZ)
+    const lakePts2D = [];
+    const lakeSegs = 48;
+    for (let i = 0; i < lakeSegs; i++) {
+      const a = (i / lakeSegs) * Math.PI * 2;
+      const rx = 86 + Math.sin(a * 2.0) * 14 + Math.cos(a * 3.0) * 8;
+      const rz = 132 + Math.cos(a * 2.0) * 18 + Math.sin(a * 3.0) * 10;
+      lakePts2D.push(new THREE.Vector2(Math.cos(a) * rx, Math.sin(a) * rz));
+    }
+
+    const parkShape = new THREE.Shape();
+    parkShape.moveTo(-parkW / 2, -parkL / 2);
+    parkShape.lineTo(parkW / 2, -parkL / 2);
+    parkShape.lineTo(parkW / 2, parkL / 2);
+    parkShape.lineTo(-parkW / 2, parkL / 2);
+    parkShape.closePath();
+
+    // Göl deliğini çim yüzeyinden oy (Shape local XY -> rotateX(-PI/2) ile Y = -Z)
+    const lakeHole = new THREE.Path();
+    const ox = lakeCenterX - parkX;
+    const oy = -(lakeCenterZ - parkZ);
+    lakePts2D.forEach((p, idx) => {
+      if (idx === 0) lakeHole.moveTo(ox + p.x, oy - p.y);
+      else lakeHole.lineTo(ox + p.x, oy - p.y);
+    });
+    lakeHole.closePath();
+    parkShape.holes.push(lakeHole);
+
+    const parkGrassGeo = new THREE.ShapeGeometry(parkShape);
+    parkGrassGeo.rotateX(-Math.PI / 2);
+    // Düzgün UV tekrarlaması (world-meter ölçekli)
+    const pgPos = parkGrassGeo.attributes.position;
+    const pgUv = parkGrassGeo.attributes.uv;
+    for (let i = 0; i < pgPos.count; i++) {
+      pgUv.setXY(i, pgPos.getX(i) / 48, pgPos.getZ(i) / 48);
+    }
+    pgUv.needsUpdate = true;
+    const parkGrass = new THREE.Mesh(
+      parkGrassGeo,
+      new THREE.MeshLambertMaterial({ map: grassTexture })
+    );
+    parkGrass.position.set(parkX, 0.42, parkZ);
+    cityGroup.add(parkGrass);
+
+    // Park dış taş kenar duvarı (y = 0.0 .. 0.65m)
+    const parkWallMat = new THREE.MeshLambertMaterial({ map: stoneBankTexture });
+    [
+      [parkX, 0.32, parkZ - parkL / 2, parkW + 2, 0.65, 3],
+      [parkX, 0.32, parkZ + parkL / 2, parkW + 2, 0.65, 3],
+      [parkX - parkW / 2, 0.32, parkZ, 3, 0.65, parkL + 2],
+      [parkX + parkW / 2, 0.32, parkZ, 3, 0.65, parkL + 2],
+    ].forEach(([wx, wy, wz, ww, wh, wd]) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(ww, wh, wd), parkWallMat);
+      m.position.set(wx, wy, wz);
+      cityGroup.add(m);
+    });
+
+    // Göl Yatağı (y = -0.35m, çimin ve suyun çok altında, ada temelinin üstünde)
+    const lakeShape = new THREE.Shape();
+    lakePts2D.forEach((p, idx) => {
+      if (idx === 0) lakeShape.moveTo(p.x * 1.05, -p.y * 1.05);
+      else lakeShape.lineTo(p.x * 1.05, -p.y * 1.05);
+    });
+    lakeShape.closePath();
+    const lakebedGeo = new THREE.ShapeGeometry(lakeShape);
+    lakebedGeo.rotateX(-Math.PI / 2);
+    const lakebedMesh = new THREE.Mesh(
+      lakebedGeo,
+      new THREE.MeshLambertMaterial({ map: lakebedTexture })
+    );
+    lakebedMesh.position.set(lakeCenterX, -0.35, lakeCenterZ);
+    cityGroup.add(lakebedMesh);
+
+    // Sürekli Taş Kıyı Duvarı (y = -0.45m .. 0.48m)
+    const bankCurvePts = lakePts2D.map(p => new THREE.Vector3(lakeCenterX + p.x, 0.02, lakeCenterZ + p.y));
+    bankCurvePts.push(bankCurvePts[0].clone());
+    const bankTubeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(bankCurvePts, true), 64, 1.85, 6, true);
+    bankTubeGeo.scale(1, 0.55, 1);
+    const bankMesh = new THREE.Mesh(bankTubeGeo, parkWallMat);
+    bankMesh.position.y = 0.08;
+    cityGroup.add(bankMesh);
+
+    // Central Park Animasyonlu Su Yüzeyi (y = 0.16m — çimden 0.26m AŞAĞIDA, yataktan 0.51m YUKARIDA!)
+    const lakeWaterShape = new THREE.Shape();
+    lakePts2D.forEach((p, idx) => {
+      if (idx === 0) lakeWaterShape.moveTo(p.x, -p.y);
+      else lakeWaterShape.lineTo(p.x, -p.y);
+    });
+    lakeWaterShape.closePath();
+    const lakeWaterGeo = new THREE.ShapeGeometry(lakeWaterShape);
+    lakeWaterGeo.rotateX(-Math.PI / 2);
+    const lakeWaterMesh = new THREE.Mesh(
+      lakeWaterGeo,
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: waterUniforms.uTime,
+          uSunDir: waterUniforms.uSunDir,
+          uSunColor: waterUniforms.uSunColor,
+          uDeep: waterUniforms.uDeep,
+          uShallow: waterUniforms.uShallow,
+        },
+        vertexShader: /* glsl */`
+          varying vec3 vWorldPos;
+          void main(){
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: /* glsl */`
+          precision highp float;
+          uniform float uTime;
+          uniform vec3 uSunDir, uSunColor, uDeep, uShallow;
+          varying vec3 vWorldPos;
+          void main(){
+            vec3 V = normalize(cameraPosition - vWorldPos);
+            float w1 = sin(vWorldPos.x * 0.22 + uTime * 1.4) * 0.05;
+            float w2 = cos(vWorldPos.z * 0.25 + uTime * 1.1) * 0.05;
+            vec3 N = normalize(vec3(w1, 1.0, w2));
+            float fres = pow(1.0 - max(dot(V, N), 0.0), 3.0);
+            vec3 H = normalize(normalize(uSunDir) + V);
+            float spec = pow(max(dot(N, H), 0.0), 80.0) * 1.25;
+            gl_FragColor = vec4(mix(uDeep * 1.15, uShallow, fres * 0.8) + uSunColor * spec, 1.0);
+          }
+        `
+      })
+    );
+    lakeWaterMesh.position.set(lakeCenterX, 0.16, lakeCenterZ);
+    cityGroup.add(lakeWaterMesh);
+
+    // Kemerli Taş Yaya Köprüsü (Bow Bridge stili, zirve y = 1.85m)
+    const bowCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(lakeCenterX - 96, 0.48, lakeCenterZ),
+      new THREE.Vector3(lakeCenterX - 48, 1.45, lakeCenterZ),
+      new THREE.Vector3(lakeCenterX, 1.85, lakeCenterZ),
+      new THREE.Vector3(lakeCenterX + 48, 1.45, lakeCenterZ),
+      new THREE.Vector3(lakeCenterX + 96, 0.48, lakeCenterZ),
+    ]);
+    const bowDeck = new THREE.Mesh(
+      new THREE.TubeGeometry(bowCurve, 24, 3.2, 6, false),
+      new THREE.MeshLambertMaterial({ map: parkPathTexture })
+    );
+    bowDeck.scale.set(1, 0.25, 1.35);
+    cityGroup.add(bowDeck);
+
+    // Göl çevresi yürüyüş yolu (y = 0.52m — çimin 0.10m üstünde)
+    const pathCurvePts = lakePts2D.map(p => new THREE.Vector3(lakeCenterX + p.x * 1.16, 0.52, lakeCenterZ + p.y * 1.16));
+    const pathGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pathCurvePts, true), 64, 4.2, 4, true);
+    pathGeo.scale(1, 0.06, 1);
+    const pathMesh = new THREE.Mesh(pathGeo, new THREE.MeshLambertMaterial({ map: parkPathTexture }));
+    pathMesh.position.y = 0.49;
+    cityGroup.add(pathMesh);
+
+    // Park ağaçları (gölden ve yürüyüş yolundan minimum 14m dışarıda!)
+    const treePts = [];
+    for (let i = 0; i < 165; i++) {
+      const tx = parkX + (Math.random() - 0.5) * (parkW - 26);
+      const tz = parkZ + (Math.random() - 0.5) * (parkL - 26);
+      if (Math.hypot((tx - lakeCenterX) / 108, (tz - lakeCenterZ) / 160) < 1.12) continue;
+      treePts.push({ x: tx, z: tz, s: 0.85 + Math.random() * 0.85 });
+    }
+    const trunkIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.45, 0.65, 5.5, 5), new THREE.MeshLambertMaterial({ color: 0x4b382a }), treePts.length);
+    const crownIM = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(4.5, 0), new THREE.MeshLambertMaterial({ color: 0x3b7a3c }), treePts.length);
+    treePts.forEach((t, i) => {
+      _m4.compose(_pos.set(t.x, 2.8 * t.s, t.z), _q1.identity(), _scl.set(t.s, t.s, t.s));
+      trunkIM.setMatrixAt(i, _m4);
+      _m4.compose(_pos.set(t.x, 7.2 * t.s, t.z), _q1.identity(), _scl.set(t.s, t.s * 0.85, t.s));
+      crownIM.setMatrixAt(i, _m4);
+    });
+    trunkIM.instanceMatrix.needsUpdate = true; crownIM.instanceMatrix.needsUpdate = true;
+    cityGroup.add(trunkIM, crownIM);
+
+    // İki Çelik Asma Köprü + Karşı Kıyı Silüetleri
+    const bridgeSteel = new THREE.MeshLambertMaterial({ color: 0x6c7582 });
+    const bridgeDeck  = new THREE.MeshLambertMaterial({ color: 0x262c34 });
+    [220, -440].forEach(zPos => {
+      [ISLAND_W * 0.5 + 460, -ISLAND_W * 0.5 - 460].forEach(cx => {
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(920, 4, 24), bridgeDeck);
+        deck.position.set(cx, 30, zPos); cityGroup.add(deck);
+        [-200, 200].forEach(off => {
+          [-10, 10].forEach(sz => {
+            const p = new THREE.Mesh(hollowBoxGeo, bridgeSteel);
+            p.position.set(cx + off, -8, zPos + sz); p.scale.set(7, 118, 5); cityGroup.add(p);
+          });
+        });
+        [-10, 10].forEach(sz => {
+          const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(cx - 450, 32, zPos + sz),
+            new THREE.Vector3(cx - 200, 110, zPos + sz),
+            new THREE.Vector3(cx, 48, zPos + sz),
+            new THREE.Vector3(cx + 200, 110, zPos + sz),
+            new THREE.Vector3(cx + 450, 32, zPos + sz),
+          ]);
+          cityGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 18, 0.85, 5, false), bridgeSteel));
+        });
+      });
+    });
+
+    const shoreMat = new THREE.MeshLambertMaterial({ color: 0x3b485c });
+    [-1900, 1900].forEach(sx => {
+      const bank = new THREE.Mesh(hollowBoxGeo, shoreMat);
+      bank.position.set(sx, -8, 0); bank.scale.set(480, 14, 4200); cityGroup.add(bank);
+    });
+
+    /* =========================================================================
+       11. 450m HERO KULE + %100 BOŞ KABUK INSTANCED GÖKDELENLER (~6 Draw Call!)
+    ========================================================================= */
+    const heroX = ORIGIN_X + 4 * CELL_W;
+    const heroZ = ORIGIN_Z + 6 * CELL_L;
+    const heroTowerGroup = new THREE.Group();
+    heroTowerGroup.position.set(heroX, 0.28, heroZ);
+
+    const heroGlassMat = new THREE.MeshPhysicalMaterial({
+      map: facadeTextures[0], color: 0x9ad0f8, metalness: 0.82, roughness: 0.16, clearcoat: 0.85, envMapIntensity: 1.35
+    });
+    const heroSteelMat = new THREE.MeshStandardMaterial({ map: roofTexture, color: 0xdce4ee, metalness: 0.84, roughness: 0.24 });
+
+    [[76, 195, 76, 0], [58, 145, 58, 195], [40, 82, 40, 340]].forEach(([w, h, d, y]) => {
+      const tier = new THREE.Mesh(hollowBoxGeo, heroGlassMat);
+      tier.position.y = y; tier.scale.set(w, h, d); heroTowerGroup.add(tier);
+    });
+    const hSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 1.8, 32, 8), heroSteelMat);
+    hSpire.position.y = 438; heroTowerGroup.add(hSpire);
+    const hBeacon = new THREE.Mesh(new THREE.SphereGeometry(1.4, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff3b30 }));
+    hBeacon.position.y = 454; heroTowerGroup.add(hBeacon);
+    cityGroup.add(heroTowerGroup);
+
+    // 6 Arketip İçin Boş Kabuk InstancedMesh Verileri (Orta, Kısa Evler + Karşı Kıyı Silüetleri)
+    const archBuckets = [[], [], [], [], [], []];
+    for (let c = 0; c < COLS; c++) {
+      for (let r = 0; r < ROWS; r++) {
+        if (isParkBlock(c, r) || isHeroBlock(c, r)) continue;
+        const bx = ORIGIN_X + c * CELL_W;
+        const bz = ORIGIN_Z + r * CELL_L;
+        const distC = Math.hypot((c - 4) * 1.1, (r - 6) * 0.7);
+        const factor = Math.max(0.28, 1.18 - distC * 0.16);
+
+        const lots = [
+          { ox: -29, oz: -34, w: 50, d: 56 },
+          { ox:  29, oz: -34, w: 50, d: 56 },
+          { ox: -29, oz:  34, w: 50, d: 56 },
+          { ox:  29, oz:  34, w: 50, d: 56 },
+        ];
+        lots.forEach(lot => {
+          const rnd = Math.random();
+          const arch = rnd < 0.24 ? 0 : rnd < 0.42 ? 1 : rnd < 0.58 ? 2 : rnd < 0.72 ? 3 : rnd < 0.88 ? 4 : 5;
+          let h = arch <= 1 ? (160 + Math.random() * 195) * factor
+                : arch === 2 ? (135 + Math.random() * 165) * factor
+                : arch === 3 ? (115 + Math.random() * 145) * factor
+                : arch === 5 ? (75 + Math.random() * 95) * factor
+                : (32 + Math.random() * 44);
+          h = Math.max(26, Math.min(360, h));
+          const t = 0.88 + Math.random() * 0.22;
+          archBuckets[arch].push({ x: bx + lot.ox, y: 0.35, z: bz + lot.oz, w: lot.w, h, d: lot.d, seed: Math.random(), tint: [t, t, t] });
+          if (h > 155 && arch <= 2) {
+            const sh = 20 + Math.random() * 34;
+            archBuckets[arch].push({ x: bx + lot.ox, y: 0.35 + h, z: bz + lot.oz, w: lot.w * 0.66, h: sh, d: lot.d * 0.66, seed: Math.random(), tint: [t, t, t] });
+          }
+        });
+      }
+    }
+
+    // Karşı kıyı silüetleri (Brooklyn / Queens / NJ) — aynı 6 dokulu batch'i kullanır!
+    [-1780, 1780].forEach(bx => {
+      for (let i = -8; i <= 8; i++) {
+        const arch = (Math.abs(i) * 3) % 6;
+        const h = 48 + Math.random() * 135;
+        const t = 0.86 + Math.random() * 0.20;
+        archBuckets[arch].push({ x: bx + (Math.random() - 0.5) * 180, y: 6, z: i * 190, w: 68, h, d: 68, seed: Math.random(), tint: [t, t, t] });
+      }
+    });
+
+    const buildingMeshes = [];
+    for (let a = 0; a < 6; a++) {
+      const list = archBuckets[a];
+      const geo = hollowBoxGeo.clone();
+      const scales = new Float32Array(list.length * 3);
+      const tints = new Float32Array(list.length * 3);
+      const seeds = new Float32Array(list.length);
+      list.forEach((b, i) => {
+        scales[i * 3] = b.w; scales[i * 3 + 1] = b.h; scales[i * 3 + 2] = b.d;
+        tints[i * 3] = b.tint[0]; tints[i * 3 + 1] = b.tint[1]; tints[i * 3 + 2] = b.tint[2];
+        seeds[i] = b.seed;
+      });
+      geo.setAttribute('aScale', new THREE.InstancedBufferAttribute(scales, 3));
+      geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(tints, 3));
+      geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 1));
+
+      const im = new THREE.InstancedMesh(geo, buildingMaterials[a], list.length);
+      list.forEach((b, i) => {
+        _m4.compose(_pos.set(b.x, b.y, b.z), _q1.identity(), _scl.set(b.w, b.h, b.d));
+        im.setMatrixAt(i, _m4);
+      });
+      im.instanceMatrix.needsUpdate = true;
+      im.frustumCulled = false;
+      cityGroup.add(im);
+      buildingMeshes.push({ im, maxCount: list.length });
+    }
+
+    /* =========================================================================
+       12. HAFİF INSTANCED NYC TRAFİK & 5 JET + 18 ENERJİ HALKASI
+    ========================================================================= */
+    const maxTraffic = 120;
+    const trafficData = [];
+    const trafficIM = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1.9, 1.1, 4.4),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
+      maxTraffic
+    );
+    for (let i = 0; i < maxTraffic; i++) {
+      const col = 1 + (i % (COLS - 1));
+      const roadX = ORIGIN_X + col * CELL_W - CELL_W / 2;
+      const dir = i % 2 === 0 ? 1 : -1;
+      trafficData.push({ x: roadX + dir * 4.5, z: (Math.random() - 0.5) * (ISLAND_L - 80), spd: dir * (24 + Math.random() * 34) });
+    }
+    cityGroup.add(trafficIM);
+
+    const jets = [];
+    const jetMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.78, roughness: 0.25 });
+    for (let i = 0; i < 5; i++) {
+      const jg = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.3, 15, 8), jetMat);
+      body.rotation.x = Math.PI / 2; jg.add(body);
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(16, 0.35, 3.8), jetMat); jg.add(wing);
+      scene.add(jg);
+      const arr = new Float32Array(22 * 3);
+      const tGeo = new THREE.BufferGeometry();
+      tGeo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+      scene.add(new THREE.Line(tGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 })));
+      jets.push({ name: `JET-0${i + 1}`, mesh: jg, r: 420 + i * 150, alt: 195 + i * 42, spd: (0.12 + i * 0.02) * (i % 2 === 0 ? 1 : -1), a: i * 1.25, arr, tGeo });
+    }
+
+    const rings = [];
+    const ringGeo = new THREE.TorusGeometry(23, 1.25, 10, 36);
+    const ringIdleMat   = new THREE.MeshBasicMaterial({ color: 0x5eeeff, transparent: true, opacity: 0.38 });
+    const ringActiveMat = new THREE.MeshBasicMaterial({ color: 0xffb347 });
+    const ringDoneMat   = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.24 });
+
+    for (let i = 0; i < 18; i++) {
+      const ang = (i / 18) * Math.PI * 2;
+      const rad = i % 3 === 0 ? 320 : 580;
+      const alt = 110 + (i % 6) * 44;
+      const rx = Math.cos(ang) * rad;
+      const rz = Math.sin(ang) * rad;
+      const m = new THREE.Mesh(ringGeo, i === 0 ? ringActiveMat : ringIdleMat);
+      m.position.set(rx, alt, rz);
+      m.lookAt(Math.cos(ang + 0.35) * rad, alt, Math.sin(ang + 0.35) * rad);
+      scene.add(m);
+      rings.push({ name: `RING-${i + 1}`, mesh: m, passed: false });
+    }
+    const updateRings = () => rings.forEach((r, i) => r.mesh.material = i === state.activeRingIndex ? ringActiveMat : (r.passed ? ringDoneMat : ringIdleMat));
+
+    /* =========================================================================
+       13. EKLEMLİ CANDY-CRIMSON & ALTIN ZIRH ELDİVENLERİ + TOUCH PLUS KONTROLCÜ
+    ========================================================================= */
+    const leftCtrl = renderer.xr.getController(0);
+    const rightCtrl = renderer.xr.getController(1);
+    playerRig.add(leftCtrl, rightCtrl);
+
+    const armorRedMat = new THREE.MeshPhysicalMaterial({
+      color: 0x9b111e, metalness: 0.88, roughness: 0.22, clearcoat: 0.9, clearcoatRoughness: 0.12
+    });
+    const armorGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xd9a741, metalness: 0.92, roughness: 0.24
+    });
+    const armorDarkMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b, metalness: 0.55, roughness: 0.55
+    });
+    const conduitMat = new THREE.MeshBasicMaterial({ color: 0x5eeeff });
+
+    function createGauntlet(isLeft) {
+      const group = new THREE.Group();
+      const s = isLeft ? -1 : 1;
+
+      // Önkol zırh gövdesi
+      const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.088, 0.27), armorRedMat);
+      forearm.position.set(0, -0.01, 0.16);
+      group.add(forearm);
+
+      const cuff = new THREE.Mesh(new THREE.BoxGeometry(0.124, 0.094, 0.065), armorGoldMat);
+      cuff.position.set(0, -0.01, 0.05);
+      group.add(cuff);
+
+      const conduit = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.012, 0.24), conduitMat);
+      conduit.position.set(s * 0.058, 0.018, 0.16);
+      group.add(conduit);
+
+      // 3 adet açılıp kapanan air-brake kanatçığı
+      const flaps = [];
+      for (let i = 0; i < 3; i++) {
+        const pivot = new THREE.Group();
+        pivot.position.set((i - 1) * 0.036, 0.038, 0.11 + i * 0.045);
+        const flap = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.012, 0.075), armorGoldMat);
+        flap.position.set(0, 0.006, 0.035);
+        pivot.add(flap);
+        group.add(pivot);
+        flaps.push(pivot);
+      }
+
+      // Avuç içi ve parmaklar
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.102, 0.034, 0.105), armorDarkMat);
+      palm.position.set(0, 0, -0.015);
+      group.add(palm);
+
+      const backPlate = new THREE.Mesh(new THREE.BoxGeometry(0.096, 0.016, 0.096), armorRedMat);
+      backPlate.position.set(0, 0.022, -0.015);
+      group.add(backPlate);
+
+      const fingers = [];
+      for (let f = 0; f < 5; f++) {
+        const fp = new THREE.Group();
+        const isThumb = f === 0;
+        fp.position.set(isThumb ? -s * 0.052 : (f - 2.5) * 0.023, 0.004, isThumb ? -0.01 : -0.068);
+        const seg = new THREE.Mesh(
+          new THREE.BoxGeometry(0.018, 0.018, isThumb ? 0.052 : 0.068),
+          f % 2 === 0 ? armorRedMat : armorGoldMat
+        );
+        seg.position.set(0, 0, isThumb ? -0.024 : -0.032);
+        fp.add(seg);
+        group.add(fp);
+        fingers.push(fp);
+      }
+
+      // Avuç içi plazma repulsor shader diski
+      const pUniforms = {
+        uTime:  { value: 0 },
+        uPower: { value: 0.1 },
+      };
+      const plasmaMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        uniforms: pUniforms,
+        vertexShader: /* glsl */`
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */`
+          precision highp float;
+          uniform float uTime, uPower;
+          varying vec2 vUv;
+          void main() {
+            float r = length(vUv - 0.5) * 2.0;
+            float pulse = 0.85 + 0.15 * sin(uTime * 18.0);
+            float core = smoothstep(0.62, 0.0, r) * (0.4 + uPower * 0.8);
+            float ring = smoothstep(0.95, 0.72, r) * smoothstep(0.50, 0.72, r) * uPower;
+            vec3 col = mix(vec3(0.20, 0.86, 1.0), vec3(1.0, 1.0, 1.0), core) * (core + ring) * pulse;
+            float a = clamp((core + ring) * 0.9, 0.0, 1.0);
+            gl_FragColor = vec4(col, a);
+          }
+        `,
+      });
+      const emitter = new THREE.Mesh(new THREE.PlaneGeometry(0.088, 0.088), plasmaMat);
+      emitter.rotation.x = Math.PI / 2;
+      emitter.position.set(0, -0.022, -0.015);
+      group.add(emitter);
+
+      return { group, pUniforms, flaps, fingers };
+    }
+
+    const leftG = createGauntlet(true);
+    const rightG = createGauntlet(false);
+
+    const desktopArms = new THREE.Group();
+    leftG.group.position.set(-0.34, -0.26, -0.52);
+    leftG.group.rotation.set(0.18, 0.16, 0.08);
+    rightG.group.position.set(0.34, -0.26, -0.52);
+    rightG.group.rotation.set(0.18, -0.16, -0.08);
+    desktopArms.add(leftG.group, rightG.group);
+    camera.add(desktopArms);
+
+    /* =========================================================================
+       14. KAVİSLİ J.A.R.V.I.S. VİZÖR HUD (~2.0m), 3D HEDEF ELMASI & VİNYET
+    ========================================================================= */
+    const hudCanvas = document.createElement('canvas');
+    hudCanvas.width = 1024;
+    hudCanvas.height = 512;
+    const hudCtx = hudCanvas.getContext('2d');
+    const hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudTex.minFilter = THREE.LinearFilter;
+    hudTex.magFilter = THREE.LinearFilter;
+
+    // Kamera önünde içe bükülü silindirik vizör — yatay UV terslenerek yazı düz okunur
+    const hudGeo = new THREE.CylinderGeometry(2.05, 2.05, 1.05, 36, 1, true, Math.PI - 0.56, 1.12);
+    const hudUv = hudGeo.attributes.uv;
+    for (let i = 0; i < hudUv.count; i++) {
+      hudUv.setX(i, 1.0 - hudUv.getX(i));
+    }
+    hudUv.needsUpdate = true;
+
+    const hudMat = new THREE.MeshBasicMaterial({
+      map: hudTex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.BackSide,
+      opacity: 0.94,
+    });
+    const hudMesh = new THREE.Mesh(hudGeo, hudMat);
+    hudMesh.renderOrder = 990;
+    camera.add(hudMesh);
+
+    // 3D Hedef Kilitleme Elması
+    const lockDiamond = new THREE.Mesh(
+      new THREE.RingGeometry(0.86, 1.0, 4),
+      new THREE.MeshBasicMaterial({ color: 0xffb347, side: THREE.DoubleSide, transparent: true, opacity: 0.92, depthTest: false })
+    );
+    lockDiamond.renderOrder = 950;
+    lockDiamond.visible = false;
+    scene.add(lockDiamond);
+
+    // VR / Boost Konfor Vinyeti
+    const vigMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: { uStrength: { value: 0.0 } },
+      vertexShader: /* glsl */`
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */`
+        precision highp float;
+        uniform float uStrength;
+        varying vec2 vUv;
+        void main() {
+          float d = length((vUv - 0.5) * vec2(1.45, 1.45));
+          float v = smoothstep(0.42, 0.92, d) * uStrength;
+          gl_FragColor = vec4(0.01, 0.03, 0.06, clamp(v, 0.0, 0.85));
+        }
+      `,
+    });
+    const vigMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 2.2), vigMat);
+    vigMesh.position.set(0, 0, -0.35);
+    vigMesh.renderOrder = 999;
+    camera.add(vigMesh);
+
+    function drawJarvisHUD(elapsed) {
+      const ctx = hudCtx;
+      const W = hudCanvas.width, H = hudCanvas.height;
+      ctx.clearRect(0, 0, W, H);
+
+      const boot = Math.max(0.05, state.helmetBoot);
+      const cyan = state.boosting ? '#ffb347' : '#5eeeff';
+      const accent = '#ffb347';
+      ctx.save();
+      ctx.globalAlpha = boot;
+
+      // Köşe vizör yayları
+      ctx.strokeStyle = state.boosting ? 'rgba(255,179,71,0.55)' : 'rgba(94,238,255,0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(W / 2, H / 2, 215, -Math.PI * 0.24, Math.PI * 0.24); ctx.stroke();
+      ctx.beginPath(); ctx.arc(W / 2, H / 2, 215, Math.PI * 0.76, Math.PI * 1.24); ctx.stroke();
+
+      // Üst 360° pusula şeridi
+      const hdg = ((-state.yaw * 180 / Math.PI) % 360 + 360) % 360;
+      const cardinals = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
+      ctx.strokeStyle = 'rgba(94,238,255,0.5)';
+      ctx.fillStyle = cyan;
+      ctx.font = 'bold 14px Orbitron, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.beginPath(); ctx.moveTo(W / 2 - 190, 46); ctx.lineTo(W / 2 + 190, 46); ctx.stroke();
+      for (let d = -60; d <= 60; d += 15) {
+        const deg = Math.round((hdg + d) / 15) * 15;
+        const norm = ((deg % 360) + 360) % 360;
+        const px = W / 2 + (deg - hdg) * 3.0;
+        if (px < W / 2 - 185 || px > W / 2 + 185) continue;
+        ctx.beginPath(); ctx.moveTo(px, 38); ctx.lineTo(px, 46); ctx.stroke();
+        ctx.fillText(cardinals[norm] || `${norm}`, px, 32);
+      }
+      ctx.fillStyle = accent;
+      ctx.fillText(`${Math.round(hdg).toString().padStart(3, '0')}°`, W / 2, 66);
+
+      // Dinamik ufuk ve pitch merdiveni
+      ctx.save();
+      ctx.translate(W / 2, H / 2);
+      ctx.rotate(state.bank || 0);
+      const pitchShift = (state.pitch || 0) * 180;
+      ctx.strokeStyle = 'rgba(94,238,255,0.34)';
+      ctx.lineWidth = 1.6;
+      for (let p = -3; p <= 3; p++) {
+        if (p === 0) continue;
+        const py = pitchShift + p * 34;
+        if (py < -145 || py > 145) continue;
+        ctx.beginPath(); ctx.moveTo(-78, py); ctx.lineTo(-34, py); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(34, py); ctx.lineTo(78, py); ctx.stroke();
+      }
+      ctx.restore();
+
+      // Merkez hedef nişangahı
+      ctx.strokeStyle = cyan;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(W / 2, H / 2, 16, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(W / 2 - 28, H / 2); ctx.lineTo(W / 2 - 10, H / 2);
+      ctx.moveTo(W / 2 + 10, H / 2); ctx.lineTo(W / 2 + 28, H / 2);
+      ctx.stroke();
+
+      // Sol Telemetri: ALT / L-REP / R-REP / ARC
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(148,163,184,0.9)';
+      ctx.font = 'bold 12px Orbitron, sans-serif';
+      ctx.fillText('ALTITUDE', 56, 150);
+      ctx.fillStyle = cyan;
+      ctx.font = 'bold 34px Orbitron, sans-serif';
+      ctx.fillText(`${Math.round(playerRig.position.y)}m`, 56, 186);
+
+      const drawBar = (x, y, w, h, ratio, label, col) => {
+        ctx.fillStyle = 'rgba(203,213,225,0.85)';
+        ctx.font = 'bold 11px Orbitron, sans-serif';
+        ctx.fillText(label, x, y - 5);
+        ctx.fillStyle = 'rgba(15,23,42,0.72)';
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = 'rgba(94,238,255,0.45)';
+        ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = col;
+        ctx.fillRect(x + 2, y + 2, Math.max(0, (w - 4) * Math.min(1, ratio)), h - 4);
+      };
+      drawBar(56, 224, 150, 12, state.thrustLeft, 'L-REPULSOR', cyan);
+      drawBar(56, 258, 150, 12, state.thrustRight, 'R-REPULSOR', cyan);
+      drawBar(56, 294, 150, 14, state.energy / 100, 'ARC POWER', state.energy < 25 ? '#f43f5e' : accent);
+
+      // Sağ Telemetri: SPD / MACH / V/S / SCORE
+      const kmh = Math.round(state.speed * 3.6);
+      const mach = (state.speed / 340).toFixed(2);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(148,163,184,0.9)';
+      ctx.font = 'bold 12px Orbitron, sans-serif';
+      ctx.fillText('AIRSPEED', W - 56, 150);
+      ctx.fillStyle = state.boosting ? accent : cyan;
+      ctx.font = 'bold 34px Orbitron, sans-serif';
+      ctx.fillText(`${kmh}`, W - 56, 186);
+      ctx.font = 'bold 13px Orbitron, sans-serif';
+      ctx.fillText(`KM/H  |  M ${mach}`, W - 56, 208);
+
+      ctx.fillStyle = 'rgba(203,213,225,0.9)';
+      ctx.fillText(`V/S ${state.verticalSpeed >= 0 ? '+' : ''}${Math.round(state.verticalSpeed)} m/s`, W - 56, 236);
+      ctx.fillStyle = accent;
+      ctx.fillText(`SCORE ${state.score}  (x${state.combo})`, W - 56, 266);
+      ctx.fillStyle = cyan;
+      ctx.fillText(`RINGS ${state.ringsPassed}/${rings.length}`, W - 56, 292);
+
+      // Dönen AI Çekirdeği & Taktik Mini Radar (Sağ Alt)
+      const rCx = W - 122, rCy = H - 96, rRad = 54;
+      ctx.fillStyle = 'rgba(3,14,28,0.58)';
+      ctx.beginPath(); ctx.arc(rCx, rCy, rRad, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(94,238,255,0.65)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(rCx, rCy, rRad * 0.52, 0, Math.PI * 2); ctx.stroke();
+
+      const sweep = elapsed * 2.2;
+      ctx.strokeStyle = 'rgba(94,238,255,0.55)';
+      ctx.beginPath(); ctx.moveTo(rCx, rCy); ctx.lineTo(rCx + Math.cos(sweep) * rRad, rCy + Math.sin(sweep) * rRad); ctx.stroke();
+
+      const cosY = Math.cos(state.yaw), sinY = Math.sin(state.yaw);
+      const plotBlip = (wx, wz, col, sz) => {
+        const dx = wx - playerRig.position.x;
+        const dz = wz - playerRig.position.z;
+        const rx = (dx * cosY - dz * sinY) / 14;
+        const rz = (dx * sinY + dz * cosY) / 14;
+        const len = Math.hypot(rx, rz);
+        const clamp = len > rRad - 6 ? (rRad - 6) / len : 1;
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(rCx + rx * clamp, rCy + rz * clamp, sz, 0, Math.PI * 2); ctx.fill();
+      };
+      plotBlip(heroX, heroZ, '#ffffff', 3.5);
+      for (let i = 0; i < jets.length; i++) plotBlip(jets[i].mesh.position.x, jets[i].mesh.position.z, '#38bdf8', 2.4);
+      const activeRing = rings[state.activeRingIndex];
+      if (activeRing) plotBlip(activeRing.mesh.position.x, activeRing.mesh.position.z, '#ffb347', 4.0);
+
+      // Alt durum çubuğu (Sol & Merkez)
+      ctx.textAlign = 'left';
+      ctx.fillStyle = cyan;
+      ctx.font = 'bold 12px Orbitron, sans-serif';
+      ctx.fillText(`J.A.R.V.I.S. LINK: ONLINE  |  ${TIME_PRESETS[state.timeMode]?.label || 'GÜNDÜZ'}`, 56, H - 56);
+      ctx.fillStyle = accent;
+      ctx.fillText(`LOCK: ${state.lockName}  [${Math.round(state.lockDist)}m]`, 56, H - 36);
+
+      ctx.restore();
+      hudTex.needsUpdate = true;
+    }
+
+    /* =========================================================================
+       15. SICAK, SİNEMATİK & RAHATSIZ ETMEYEN WEB AUDIO MOTORU
+       Zincir: masterGain(0.25) -> lowpass(1900Hz, Q=0.65) -> DynamicsCompressor -> destination
+       - Yalnızca yumuşak sine / low-passed triangle osilatörler (sawtooth/square YOK!)
+       - Doğal sıcak Brown noise rüzgar (beyaz gürültü YOK!)
+    ========================================================================= */
+    const audio = {
+      ctx: null, master: null, warmLP: null, comp: null,
+      o1: null, o2: null, rGain: null, wFilter: null, wGain: null,
+      calmEl: null, actionEl: null,
+      unlock() {
+        if (!this.ctx) {
+          const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+          this.ctx = new AC();
+
+          this.master = this.ctx.createGain();
+          this.master.gain.value = state.audioEnabled ? state.sfxVolume : 0;
+
+          this.warmLP = this.ctx.createBiquadFilter();
+          this.warmLP.type = 'lowpass';
+          this.warmLP.frequency.value = 1900;
+          this.warmLP.Q.value = 0.65;
+
+          this.comp = this.ctx.createDynamicsCompressor();
+          this.comp.threshold.value = -18;
+          this.comp.knee.value = 24;
+          this.comp.ratio.value = 4;
+
+          this.master.connect(this.warmLP);
+          this.warmLP.connect(this.comp);
+          this.comp.connect(this.ctx.destination);
+
+          // Sıcak itici/türbin uğultusu (sine + düşük triangle)
+          this.o1 = this.ctx.createOscillator(); this.o1.type = 'sine'; this.o1.frequency.value = 62;
+          this.o2 = this.ctx.createOscillator(); this.o2.type = 'triangle'; this.o2.frequency.value = 93;
+          const subLP = this.ctx.createBiquadFilter(); subLP.type = 'lowpass'; subLP.frequency.value = 240; subLP.Q.value = 0.6;
+          this.rGain = this.ctx.createGain(); this.rGain.gain.value = 0;
+          const o2Gain = this.ctx.createGain(); o2Gain.gain.value = 0.28;
+          this.o1.connect(this.rGain);
+          this.o2.connect(o2Gain); o2Gain.connect(subLP); subLP.connect(this.rGain);
+          this.rGain.connect(this.master);
+          this.o1.start(); this.o2.start();
+
+          // Brown noise (entegre random walk) rüzgar yatağı
+          const bufLen = this.ctx.sampleRate * 2;
+          const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+          const d = buf.getChannelData(0);
+          let lastOut = 0.0;
+          for (let i = 0; i < bufLen; i++) {
+            const white = Math.random() * 2 - 1;
+            d[i] = (lastOut + (0.02 * white)) / 1.02;
+            lastOut = d[i];
+            d[i] *= 2.8;
+          }
+          const src = this.ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+          this.wFilter = this.ctx.createBiquadFilter(); this.wFilter.type = 'lowpass'; this.wFilter.frequency.value = 180; this.wFilter.Q.value = 0.6;
+          this.wGain = this.ctx.createGain(); this.wGain.gain.value = 0;
+          src.connect(this.wFilter); this.wFilter.connect(this.wGain); this.wGain.connect(this.master); src.start();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+      },
+      setEnabled(on) {
+        state.audioEnabled = on;
+        if (this.master && this.ctx) this.master.gain.setTargetAtTime(on ? state.sfxVolume : 0, this.ctx.currentTime, 0.08);
+        if (this.calmEl) this.calmEl.muted = !on;
+        if (this.actionEl) this.actionEl.muted = !on;
+      },
+      setSfxVolume(v) {
+        state.sfxVolume = v;
+        if (this.master && this.ctx && state.audioEnabled) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.08);
+      },
+      setMusicVolume(v) {
+        state.musicVolume = v;
+        if (this.calmEl) this.calmEl.volume = v;
+        if (this.actionEl) this.actionEl.volume = v;
+      },
+      update(spd, thr, boost) {
+        if (!this.ctx || !state.audioEnabled) return;
+        const n = Math.min(spd / 120, 1.0), now = this.ctx.currentTime;
+        const baseFreq = 62 + thr * 68 + n * 35 + (boost ? 24 : 0);
+        this.o1.frequency.setTargetAtTime(baseFreq, now, 0.12);
+        this.o2.frequency.setTargetAtTime(baseFreq * 1.5, now, 0.12);
+        this.rGain.gain.setTargetAtTime(0.03 + thr * 0.08 + (boost ? 0.03 : 0), now, 0.12);
+        this.wFilter.frequency.setTargetAtTime(180 + n * 770, now, 0.14);
+        this.wGain.gain.setTargetAtTime(Math.min(0.11, 0.015 + n * 0.095), now, 0.14);
+      },
+      bootChime() {
+        if (!this.ctx || !state.audioEnabled) return;
+        const now = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(220, now); o.frequency.exponentialRampToValueAtTime(440, now + 0.42);
+        g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.07, now + 0.02); g.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+        o.connect(g); g.connect(this.master); o.start(now); o.stop(now + 0.52);
+      },
+      boom() {
+        if (!this.ctx || !state.audioEnabled) return;
+        const now = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(110, now); o.frequency.exponentialRampToValueAtTime(38, now + 0.52);
+        g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.22, now + 0.02); g.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+        o.connect(g); g.connect(this.master); o.start(now); o.stop(now + 0.6);
+      },
+      ringChime() {
+        if (!this.ctx || !state.audioEnabled) return;
+        const now = this.ctx.currentTime;
+        [392, 587.3].forEach((f, i) => {
+          const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+          o.type = 'sine'; o.frequency.setValueAtTime(f, now + i * 0.05);
+          g.gain.setValueAtTime(0.001, now + i * 0.05);
+          g.gain.linearRampToValueAtTime(0.08, now + i * 0.05 + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.05 + 0.36);
+          o.connect(g); g.connect(this.master); o.start(now + i * 0.05); o.stop(now + i * 0.05 + 0.4);
+        });
+      },
+      lockChime() {
+        if (!this.ctx || !state.audioEnabled) return;
+        const now = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(523.25, now);
+        g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.04, now + 0.012); g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        o.connect(g); g.connect(this.master); o.start(now); o.stop(now + 0.25);
+      }
+    };
+
+    /* =========================================================================
+       16. ZAMAN MODU, PERFORMANS ÖN AYARI & PMREM (VRAM Leak Yok!)
+    ========================================================================= */
+    function rebuildEnvMap() {
+      const envScene = new THREE.Scene();
+      envScene.add(new THREE.Mesh(new THREE.SphereGeometry(16, 12, 8), skyMat));
+      if (currentEnvRT) currentEnvRT.dispose();
+      currentEnvRT = pmremGenerator.fromScene(envScene, 0.04);
+      scene.environment = currentEnvRT.texture;
+    }
+
+    function applyTimeMode(mode) {
+      const p = TIME_PRESETS[mode]; if (!p) return;
+      state.timeMode = mode;
+
+      skyUniforms.uSunDir.value.copy(p.sunDir);
+      skyUniforms.uZenith.value.copy(p.zenith);
+      skyUniforms.uHorizon.value.copy(p.horizon);
+      skyUniforms.uGround.value.copy(p.groundSky);
+      skyUniforms.uSunColor.value.copy(p.sunColor);
+      skyUniforms.uCloudColor.value.copy(p.cloudColor);
+      skyUniforms.uCloudShadow.value.copy(p.cloudShadow);
+      skyUniforms.uNightFactor.value = p.nightFactor;
+
+      buildingUniformsGlobal.uSunDir.value.copy(p.sunDir);
+      buildingUniformsGlobal.uSunColor.value.copy(p.sunColor);
+      buildingUniformsGlobal.uSkyColor.value.copy(p.horizon);
+      buildingUniformsGlobal.uFogColor.value.copy(p.fogColor);
+      buildingUniformsGlobal.uFogDensity.value = p.fogDensity;
+      buildingUniformsGlobal.uNightFactor.value = p.nightFactor;
+
+      waterUniforms.uSunDir.value.copy(p.sunDir);
+      waterUniforms.uSunColor.value.copy(p.sunColor);
+      waterUniforms.uDeep.value.copy(p.waterDeep);
+      waterUniforms.uShallow.value.copy(p.waterShallow);
+
+      sunLight.color.copy(p.sunColor);
+      sunLight.intensity = p.sunIntensity;
+      sunLight.position.copy(p.sunDir).multiplyScalar(850);
+      hemiLight.color.copy(p.hemiSky);
+      hemiLight.groundColor.copy(p.hemiGround);
+      hemiLight.intensity = p.hemiIntensity;
+
+      scene.fog.color.copy(p.fogColor);
+      scene.fog.density = p.fogDensity;
+      rebuildEnvMap();
+
+      document.querySelectorAll('.time-btn').forEach(b => b.classList.toggle('chip-active', b.dataset.time === mode));
+      const tb = document.getElementById('top-time-btn');
+      if (tb) tb.textContent = `${p.label} (T)`;
+    }
+
+    function applyPreset(key) {
+      const q = QUALITY_PRESETS[key]; if (!q) return;
+      state.preset = key;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pixelRatio));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      buildingMeshes.forEach(bm => { bm.im.count = Math.max(1, Math.floor(bm.maxCount * q.buildingRatio)); });
+      trafficIM.count = q.trafficCount;
+      document.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('chip-amber-active', b.dataset.preset === key));
+      const pb = document.getElementById('top-preset-btn');
+      if (pb) pb.textContent = q.label;
+    }
+
+    applyTimeMode('day');
+    applyPreset('balanced');
+
+    /* =========================================================================
+       17. GERÇEK PHOTO TEXTURE (.jpg/.png), DİNAMİK .GLB & .MP3 YÜKLEYİCİ
+    ========================================================================= */
+    function loadFacadePhoto(file, archIdx) {
+      const url = URL.createObjectURL(file);
+      const loader = new THREE.TextureLoader();
+      loader.load(url, (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+        tex.needsUpdate = true;
+        const mat = buildingMaterials[archIdx];
+        if (mat.uniforms.uFacadeMap.value) mat.uniforms.uFacadeMap.value.dispose();
+        mat.uniforms.uFacadeMap.value = tex;
+        showToast(`Arketip ${archIdx + 1} gerçek cephe fotoğrafı uygulandı!`);
+      });
+    }
+
+    document.querySelectorAll('.tex-input').forEach(inp => {
+      inp.addEventListener('change', (e) => {
+        const f = e.target.files?.[0]; if (f) loadFacadePhoto(f, parseInt(inp.dataset.tex, 10));
+      });
+    });
+
+    document.querySelectorAll('.drop-slot').forEach(slot => {
+      slot.addEventListener('dragover', (e) => { e.preventDefault(); slot.classList.add('drag-over'); });
+      slot.addEventListener('dragleave', () => slot.classList.remove('drag-over'));
+      slot.addEventListener('drop', (e) => {
+        e.preventDefault(); slot.classList.remove('drag-over');
+        const f = e.dataTransfer?.files?.[0]; if (f) loadFacadePhoto(f, parseInt(slot.dataset.tex, 10));
+      });
+    });
+
+    async function loadGLBFile(file, slot) {
+      try {
+        const { GLTFLoader } = await import('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js');
+        const loader = new GLTFLoader();
+        const url = URL.createObjectURL(file);
+        loader.load(url, (gltf) => {
+          const obj = gltf.scene;
+          if (slot === 'heroTower') {
+            heroTowerGroup.clear();
+            const sz = new THREE.Box3().setFromObject(obj).getSize(new THREE.Vector3());
+            obj.scale.setScalar(430 / Math.max(1, sz.y));
+            heroTowerGroup.add(obj);
+          } else if (slot === 'jet') {
+            jets.forEach(j => { j.mesh.clear(); j.mesh.add(obj.clone()); });
+          }
+          showToast(`3D Model yüklendi: ${slot}`);
+        }, undefined, () => showToast('GLB yüklenemedi.'));
+      } catch (err) {
+        showToast('GLTFLoader yüklenemedi.');
+      }
+    }
+
+    document.querySelectorAll('.glb-input').forEach(inp => {
+      inp.addEventListener('change', (e) => {
+        const f = e.target.files?.[0]; if (f) loadGLBFile(f, inp.dataset.slot);
+      });
+    });
+
+    document.querySelectorAll('.audio-input').forEach(inp => {
+      inp.addEventListener('change', (e) => {
+        const f = e.target.files?.[0]; if (!f) return;
+        audio.unlock();
+        const el = new Audio(URL.createObjectURL(f)); el.loop = true; el.volume = 0.35;
+        if (inp.dataset.audio === 'calm') { if (audio.calmEl) audio.calmEl.pause(); audio.calmEl = el; }
+        else { if (audio.actionEl) audio.actionEl.pause(); audio.actionEl = el; }
+        el.play().catch(() => {});
+        showToast('Müzik yüklendi.');
+      });
+    });
+
+    /* =========================================================================
+       18. WEBXR & ARAYÜZ OLAYLARI
+    ========================================================================= */
+    let xrSupported = false;
+    const xrText = document.getElementById('xr-status-text');
+    const xrDot = document.getElementById('xr-status-dot');
+    if (navigator.xr) {
+      navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+        xrSupported = ok;
+        xrText.lastChild.textContent = ok ? ' Quest 3S WebXR hazır!' : ' Masaüstü önizleme aktif.';
+        xrDot.className = `w-2 h-2 rounded-full ${ok ? 'bg-emerald-400' : 'bg-cyan-400'}`;
+      }).catch(() => {});
+    } else {
+      xrText.lastChild.textContent = ' Masaüstü önizleme aktif.';
+    }
+
+    document.querySelectorAll('.time-btn').forEach(b => b.addEventListener('click', () => applyTimeMode(b.dataset.time)));
+    document.querySelectorAll('.preset-btn').forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
+
+    const drawer = document.getElementById('asset-drawer');
+    document.getElementById('btn-toggle-drawer').addEventListener('click', () => {
+      const hidden = drawer.classList.toggle('hidden');
+      document.getElementById('drawer-chevron').textContent = hidden ? '▼' : '▲';
+    });
+
+    document.getElementById('cfg-vignette').addEventListener('click', (e) => {
+      state.vignetteEnabled = !state.vignetteEnabled;
+      e.target.classList.toggle('chip-active', state.vignetteEnabled);
+      e.target.textContent = `Vinyet: ${state.vignetteEnabled ? 'Açık' : 'Kapalı'}`;
+    });
+    document.getElementById('cfg-audio').addEventListener('click', (e) => {
+      audio.unlock(); audio.setEnabled(!state.audioEnabled);
+      e.target.classList.toggle('chip-active', state.audioEnabled);
+      e.target.textContent = `Ses: ${state.audioEnabled ? 'Açık (M)' : 'Kapalı (M)'}`;
+      const ta = document.getElementById('top-audio-btn');
+      if (ta) ta.textContent = `Ses: ${state.audioEnabled ? 'Açık (M)' : 'Kapalı (M)'}`;
+    });
+
+    const sfxSlider = document.getElementById('sfx-slider');
+    const sfxVal = document.getElementById('sfx-val');
+    sfxSlider.addEventListener('input', () => {
+      const v = parseInt(sfxSlider.value, 10);
+      sfxVal.textContent = `${v}%`;
+      audio.setSfxVolume(v / 100);
+    });
+    const musicSlider = document.getElementById('music-slider');
+    const musicVal = document.getElementById('music-val');
+    musicSlider.addEventListener('input', () => {
+      const v = parseInt(musicSlider.value, 10);
+      musicVal.textContent = `${v}%`;
+      audio.setMusicVolume(v / 100);
+    });
+
+    const helmetRim = document.getElementById('helmet-rim');
+    const fpsPill = document.getElementById('fps-pill');
+    const desktopBar = document.getElementById('desktop-topbar');
+    const desktopHint = document.getElementById('desktop-hint');
+
+    function enterDesktop() {
+      state.started = true; state.helmetBoot = 0;
+      document.getElementById('start-overlay').style.display = 'none';
+      desktopBar.style.display = 'flex';
+      desktopHint.style.display = 'block';
+      helmetRim.classList.toggle('hidden', !state.helmetRimVisible);
+      audio.unlock(); audio.bootChime();
+    }
+
+    document.getElementById('btn-enter-desktop').addEventListener('click', enterDesktop);
+    document.getElementById('btn-enter-vr').addEventListener('click', async () => {
+      audio.unlock();
+      if (!xrSupported || !navigator.xr) { showToast('VR başlık yok — Masaüstü açılıyor.'); enterDesktop(); return; }
+      try {
+        try { if (renderer.xr.setFramebufferScaleFactor) renderer.xr.setFramebufferScaleFactor(0.9); } catch (_) {}
+        let session;
+        try { session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] }); }
+        catch (_) { session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local'] }); }
+        await renderer.xr.setSession(session);
+      } catch (_) {
+        showToast('VR oturumu başlatılamadı — Masaüstü açılıyor.');
+        enterDesktop();
+      }
+    });
+
+    renderer.xr.addEventListener('sessionstart', () => {
+      state.inVR = true; state.started = true; state.helmetBoot = 0;
+      document.getElementById('start-overlay').style.display = 'none';
+      desktopBar.style.display = 'none'; desktopHint.style.display = 'none'; helmetRim.classList.add('hidden');
+      leftCtrl.add(leftG.group); rightCtrl.add(rightG.group);
+      leftG.group.position.set(0, 0, 0); leftG.group.rotation.set(0, 0, 0);
+      rightG.group.position.set(0, 0, 0); rightG.group.rotation.set(0, 0, 0);
+      audio.unlock(); audio.bootChime();
+    });
+    document.getElementById('top-audio-btn').addEventListener('click', (e) => {
+      audio.setEnabled(!state.audioEnabled);
+      e.target.textContent = `Ses: ${state.audioEnabled ? 'Açık (M)' : 'Kapalı (M)'}`;
+    });
+    document.getElementById('top-menu-btn').addEventListener('click', () => {
+      state.started = false;
+      document.getElementById('start-overlay').style.display = 'flex';
+      desktopBar.style.display = 'none'; desktopHint.style.display = 'none'; helmetRim.classList.add('hidden');
+    });
+
+    const keys = {};
+    window.addEventListener('keydown', e => {
+      keys[e.code] = true;
+      if (!state.started) return;
+      if (e.code === 'Digit1') applyTimeMode('morning');
+      if (e.code === 'Digit2') applyTimeMode('day');
+      if (e.code === 'Digit3') applyTimeMode('sunset');
+      if (e.code === 'Digit4') applyTimeMode('night');
+      if (e.code === 'KeyT') applyTimeMode(TIME_KEYS[(TIME_KEYS.indexOf(state.timeMode) + 1) % 4]);
+      if (e.code === 'KeyM') {
+        audio.setEnabled(!state.audioEnabled);
+        const ta = document.getElementById('top-audio-btn');
+        if (ta) ta.textContent = `Ses: ${state.audioEnabled ? 'Açık (M)' : 'Kapalı (M)'}`;
+        showToast(state.audioEnabled ? 'Ses açıldı.' : 'Ses kapatıldı.');
+      }
+      if (e.code === 'KeyH') { state.helmetRimVisible = !state.helmetRimVisible; helmetRim.classList.toggle('hidden', !state.helmetRimVisible); }
+      if (e.code === 'KeyF') { state.showFPS = !state.showFPS; fpsPill.classList.toggle('hidden', !state.showFPS); }
+      if (e.code === 'KeyR') { playerRig.position.copy(startSpawn); velocity.set(0, 0, 0); state.yaw = 0; state.pitch = -0.05; }
+    });
+    window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+    renderer.domElement.addEventListener('pointerdown', e => {
+      if (!state.started || state.inVR) return;
+      state.pointerDragging = true; state.lastPointerX = e.clientX; state.lastPointerY = e.clientY;
+    });
+    window.addEventListener('pointermove', e => {
+      if (!state.pointerDragging || state.inVR) return;
+      state.yaw -= (e.clientX - state.lastPointerX) * 0.004;
+      state.pitch = Math.max(-1.2, Math.min(1.2, state.pitch - (e.clientY - state.lastPointerY) * 0.004));
+      state.lastPointerX = e.clientX; state.lastPointerY = e.clientY;
+    });
+    window.addEventListener('pointerup', () => { state.pointerDragging = false; });
+
+    /* =========================================================================
+       19. ANA RENDER & FİZİK DÖNGÜSÜ (Sıfır Per-Frame Allocation!)
+    ========================================================================= */
+    const clock = new THREE.Clock();
+
+    function animate() {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.elapsedTime;
+      skyUniforms.uTime.value = elapsed;
+      waterUniforms.uTime.value = elapsed;
+
+      // Trafik güncelleme
+      const tc = trafficIM.count;
+      const limZ = ISLAND_L * 0.48;
+      for (let i = 0; i < tc; i++) {
+        const t = trafficData[i];
+        t.z += t.spd * dt;
+        if (t.z > limZ) t.z = -limZ; if (t.z < -limZ) t.z = limZ;
+        _m4.compose(_pos.set(t.x, 0.75, t.z), _q1.identity(), _scl.set(1, 1, 1));
+        trafficIM.setMatrixAt(i, _m4);
+      }
+      trafficIM.instanceMatrix.needsUpdate = true;
+
+      // 5 Jet + contrail
+      for (let i = 0; i < jets.length; i++) {
+        const j = jets[i];
+        j.a += j.spd * dt;
+        const x = Math.cos(j.a) * j.r, z = Math.sin(j.a) * j.r;
+        j.mesh.position.set(x, j.alt, z);
+        j.mesh.lookAt(Math.cos(j.a + 0.06) * j.r, j.alt, Math.sin(j.a + 0.06) * j.r);
+        const a = j.arr;
+        for (let k = a.length - 3; k >= 3; k -= 3) { a[k] = a[k - 3]; a[k + 1] = a[k - 2]; a[k + 2] = a[k - 1]; }
+        a[0] = x; a[1] = j.alt; a[2] = z;
+        j.tGeo.attributes.position.needsUpdate = true;
+      }
+
+      // Açılış ekranı sinematik Manhattan kamera turu
+      if (!state.started && !state.inVR) {
+        state.orbitAngle += dt * 0.09;
+        playerRig.position.set(Math.cos(state.orbitAngle) * 610, 210, Math.sin(state.orbitAngle) * 610 + 160);
+        camera.lookAt(heroX, 185, heroZ * 0.28);
+        desktopArms.visible = false; hudMesh.visible = false; lockDiamond.visible = false;
+        renderer.render(scene, camera);
+        return;
+      }
+
+      desktopArms.visible = !state.inVR;
+      hudMesh.visible = true;
+      if (state.helmetBoot < 1) state.helmetBoot = Math.min(1, state.helmetBoot + dt * 0.56);
+
+      state.thrustLeft = 0; state.thrustRight = 0; state.boosting = false; state.braking = false;
+      _v1.set(0, 0, 0);
+
+      if (state.inVR) {
+        const session = renderer.xr.getSession();
+        if (session) {
+          for (const src of session.inputSources) {
+            const gp = src?.gamepad; if (!gp) continue;
+            const trig = gp.buttons[0]?.value || 0;
+            const grip = gp.buttons[1]?.value || 0;
+            const sx = gp.axes[2] || 0, sy = gp.axes[3] || 0;
+            const ctrl = src.handedness === 'left' ? leftCtrl : rightCtrl;
+            if (src.handedness === 'left') {
+              state.thrustLeft = trig;
+              _v1.y -= sy * 42;
+              camera.getWorldDirection(_fwd); _right.crossVectors(_fwd, _up).normalize();
+              _v1.addScaledVector(_right, sx * 36);
+            } else {
+              state.thrustRight = trig;
+              playerRig.rotation.y -= sx * dt * 1.9;
+              state.yaw = playerRig.rotation.y;
+            }
+            if (grip > 0.5 && state.energy > 4) state.boosting = true;
+            if (trig > 0.05) {
+              ctrl.getWorldDirection(_v2);
+              _v1.addScaledVector(_v2, -trig * (state.boosting ? 105 : 58));
+              try { gp.hapticActuators?.[0]?.pulse(Math.min(1, trig * 0.25 + (state.boosting ? 0.35 : 0)), 36); } catch (_) {}
+            }
+          }
+        }
+      } else {
+        _euler.set(state.pitch, state.yaw, 0, 'YXZ');
+        camera.quaternion.setFromEuler(_euler);
+        camera.getWorldDirection(_fwd); _right.crossVectors(_fwd, _up).normalize();
+        let mv = 0;
+        if (keys['KeyW'] || keys['ArrowUp'])    { _v1.addScaledVector(_fwd, 72); mv = 1; }
+        if (keys['KeyS'] || keys['ArrowDown'])  { _v1.addScaledVector(_fwd, -48); mv = 0.7; }
+        if (keys['KeyA'] || keys['ArrowLeft'])  { _v1.addScaledVector(_right, -54); mv = 0.7; }
+        if (keys['KeyD'] || keys['ArrowRight']) { _v1.addScaledVector(_right, 54); mv = 0.7; }
+        if (keys['Space']) { _v1.y += 50; mv = 0.7; }
+        if (keys['KeyC'] || keys['ControlLeft']) { _v1.y -= 48; mv = 0.6; }
+        if (keys['KeyB']) state.braking = true;
+        if ((keys['ShiftLeft'] || keys['ShiftRight']) && state.energy > 4) { state.boosting = true; _v1.addScaledVector(_fwd, 128); mv = 1; }
+        state.thrustLeft = state.thrustRight = mv;
+      }
+
+      if (state.sonicBoomCooldown > 0) state.sonicBoomCooldown -= dt;
+      if (state.boosting) {
+        state.energy = Math.max(0, state.energy - dt * 20);
+        if (!state.wasBoosting && state.sonicBoomCooldown <= 0) { audio.boom(); state.sonicBoomCooldown = 1.5; }
+      } else {
+        state.energy = Math.min(100, state.energy + dt * 15);
+      }
+      state.wasBoosting = state.boosting;
+
+      velocity.addScaledVector(_v1, dt);
+      velocity.multiplyScalar(Math.pow(state.braking ? 0.86 : 0.964, dt * 60));
+      playerRig.position.addScaledVector(velocity, dt);
+
+      if (playerRig.position.y < 3.2) { playerRig.position.y = 3.2; if (velocity.y < 0) velocity.y = 0; }
+      if (playerRig.position.y > 760) { playerRig.position.y = 760; if (velocity.y > 0) velocity.y = 0; }
+
+      state.speed = velocity.length();
+      state.verticalSpeed = velocity.y;
+      state.bank = THREE.MathUtils.lerp(state.bank, keys['KeyD'] ? -0.18 : (keys['KeyA'] ? 0.18 : 0), dt * 5);
+
+      // Zırh eldiveni kanatçıkları & parmak animasyonu
+      const flAng = state.braking ? 0.68 : (state.boosting ? 0.32 : 0.06);
+      [leftG, rightG].forEach((gt, i) => {
+        const th = i === 0 ? state.thrustLeft : state.thrustRight;
+        gt.pUniforms.uTime.value = elapsed;
+        gt.pUniforms.uPower.value = th + (state.boosting ? 0.85 : 0.08);
+        gt.flaps.forEach(f => { f.rotation.x = THREE.MathUtils.lerp(f.rotation.x, flAng, dt * 8); });
+        gt.fingers.forEach(f => { f.rotation.x = THREE.MathUtils.lerp(f.rotation.x, th > 0.2 ? 0.04 : 0.26, dt * 8); });
+      });
+      conduitMat.color.setHex(state.boosting ? 0xffb347 : 0x5eeeff);
+
+      // Halka geçişi & 3D hedef elması
+      if (state.comboTimer > 0) { state.comboTimer -= dt; if (state.comboTimer <= 0) state.combo = 1; }
+      if (state.lockChimeCooldown > 0) state.lockChimeCooldown -= dt;
+      const ar = rings[state.activeRingIndex];
+      if (ar) {
+        ar.mesh.rotation.z += dt * 0.4;
+        const d = playerRig.position.distanceTo(ar.mesh.position);
+        if (state.lastLockTarget !== ar.name && state.lockChimeCooldown <= 0) {
+          state.lastLockTarget = ar.name;
+          state.lockChimeCooldown = 2.2;
+          audio.lockChime();
+        }
+        state.lockName = ar.name; state.lockDist = d;
+        lockDiamond.visible = true;
+        lockDiamond.position.copy(ar.mesh.position);
+        lockDiamond.lookAt(camera.getWorldPosition(_v3));
+        lockDiamond.scale.setScalar(Math.max(5, Math.min(34, d * 0.03)));
+        lockDiamond.rotation.z = elapsed * 1.4;
+        if (d < 29) {
+          ar.passed = true; state.ringsPassed++; state.score += 300 * state.combo;
+          state.combo = Math.min(10, state.combo + 1); state.comboTimer = 11;
+          state.energy = 100; velocity.multiplyScalar(1.14);
+          audio.ringChime();
+          showToast(`RING GEÇİLDİ! +${300 * (state.combo - 1)} (x${state.combo})`);
+          state.activeRingIndex = (state.activeRingIndex + 1) % rings.length;
+          if (state.activeRingIndex === 0) rings.forEach(r => r.passed = false);
+          updateRings();
+        }
+      }
+
+      // Konfor vinyeti
+      const tv = (state.vignetteEnabled && (state.boosting || state.speed > 78)) ? 0.42 : 0.0;
+      state.vignetteAmount += (tv - state.vignetteAmount) * dt * 5;
+      vigMat.uniforms.uStrength.value = state.vignetteAmount;
+
+      audio.update(state.speed, Math.max(state.thrustLeft, state.thrustRight), state.boosting);
+
+      // Throttled J.A.R.V.I.S. HUD çizimi (~14 Hz)
+      state.hudTimer += dt;
+      if (state.hudTimer >= 0.072) { state.hudTimer = 0; drawJarvisHUD(elapsed); }
+
+      // FPS / Draw Call / Triangle sayacı
+      if (state.showFPS) {
+        state.fpsFrames++; state.fpsTimer += dt;
+        if (state.fpsTimer >= 0.5) {
+          const fps = Math.round(state.fpsFrames / state.fpsTimer);
+          const info = renderer.info.render;
+          fpsPill.textContent = `FPS: ${fps} | DC: ${info.calls} | TRI: ${info.triangles}`;
+          state.fpsFrames = 0; state.fpsTimer = 0;
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    renderer.setAnimationLoop(animate);
+  </script>
+</body>
+</html>
